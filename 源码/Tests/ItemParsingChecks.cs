@@ -94,6 +94,8 @@ internal static class ItemParsingChecks
             "{ 前綴 \"測試\"(階層: 1) — 寶石 }", "{ 後綴 \"測試\"(階層: 1) — 寶石 }",
             "{ 前綴屬性 \"測試\" (階層：1) — 傷害 }", "{ 後綴屬性 \"測試\" (階層：1) — 傷害 }",
             "{前綴屬性\"測試\" (階層：1) — 傷害 }",
+            "{ ▲ 前缀词缀 \"测试\" (等阶：1) — 伤害, 攻击 }", "{ ▲ 前綴詞綴 \"測試\" (等阶：1) — 傷害 }",
+            "{ ▽ 后缀词缀 \"测试\" (等阶：1) — 混沌, 抗性 }", "{▽ 後綴詞綴\"測試\"(等阶：2) — 混沌 }",
             "{ Prefix Modifier \"Test\" (Tier: 1) — Damage }", "{ Suffix Modifier \"Test\" (Tier: 1) — Damage }",
         ];
         foreach (var header in headers)
@@ -120,6 +122,50 @@ internal static class ItemParsingChecks
             """;
         Equal(0, AffixEngine.ParseItem(text).ExplicitAffixCount,
             "基底、附魔、固定和说明头都不能算成显式前后缀");
+    }
+
+    // 实测样本：星团珠宝客户端复制的高级物品文本（2026-11）。
+    // 词缀头是「{ ▲ 前缀词缀 … }」/「{ ▽ 后缀词缀 … }」：带 ▲/▽ 装饰符号、词尾用「词缀」。
+    private const string ClusterJewelNotableLine = "其中 1 个增加的天赋为恢宏壁垒 — 数值不可估量";
+
+    private const string ClusterJewelItem = """
+        物品类别: 珠宝
+        稀 有 度: 魔法
+        显著的 大型星团珠宝 放逐之
+        --------
+        需求:
+        等级: 54
+        --------
+        物品等级: 84
+        --------
+        增加 8 个天赋技能 (enchant)
+        (增加的天赋技能不被视为在其它珠宝范围之内) (enchant)
+        (除非另有说明，所有增加的天赋技能均为小天赋) (enchant)
+        其中 2 个增加的天赋为珠宝槽 (enchant)
+        增加的小天赋获得：持盾牌时造成的攻击伤害提高 12% (enchant)
+        (小天赋指天赋树上所有非核心、非专精、非基石天赋，以及非珠宝插槽) (enchant)
+        --------
+        { ▲ 前缀词缀 "显著的" (等阶：1) — 伤害, 攻击 }
+        其中 1 个增加的天赋为恢宏壁垒 — 数值不可估量
+        { ▽ 后缀词缀 "放逐之" (等阶：2) — 混沌, 抗性 }
+        增加的小天赋还获得：+4% 混沌抗性
+        --------
+        放入天赋树上配置好的大珠宝槽。增加的天赋跟珠宝范围无关。可以右键点击从插槽中移除。
+        """;
+
+    public static void ClusterJewelSymbolicHeadersAreCounted()
+    {
+        Require(ClipboardHelper.IsItemText(ClusterJewelItem), "星团珠宝样本必须先通过剪贴板读取门禁");
+        var parsed = AffixEngine.ParseItem(ClusterJewelItem);
+        Equal(ItemRarity.Magic, parsed.Rarity, "带空格的「稀 有 度」行必须解析出魔法稀有度");
+        Equal(2, parsed.ExplicitAffixCount, "▲/▽ 符号词缀头必须识别为两条显式词缀");
+        Require(parsed.ExplicitAffixes[0].DescriptionLines.Contains(ClusterJewelNotableLine),
+            "标志性天赋描述必须保留在第一条显式词缀正文中");
+        Require(!parsed.MatchLines.Contains("物品等级: 84"), "星团珠宝元数据行必须从匹配语料排除");
+        var rules = Rules("壁垒");
+        var result = AffixEngine.CheckAffixes(parsed, rules);
+        Equal(1, result.PrimaryHits, "标志性天赋名「恢宏壁垒」必须命中主池");
+        Require(result.MeetsFinalRules(rules), "单通货一命中应通过终检");
     }
 
     public static void TraditionalAffixIsConsumedOnce()

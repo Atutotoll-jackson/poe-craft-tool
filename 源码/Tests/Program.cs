@@ -80,6 +80,7 @@ var tests = new (string Name, Action Run)[]
     ("元数据字段边界不会吞掉词缀正文或装备名", ItemParsingChecks.MetadataRequiresFieldBoundary),
     ("繁体元数据不会造成主次或排除误命中", ItemParsingChecks.TraditionalMetadataIsFiltered),
     ("简繁英文显式词缀头准确计数", ItemParsingChecks.ExplicitHeadersAreCounted),
+    ("星团珠宝符号词缀头准确计数", ItemParsingChecks.ClusterJewelSymbolicHeadersAreCounted),
     ("非显式词缀头不能因包含前后缀字样被计数", ItemParsingChecks.OtherHeadersAreNotCounted),
     ("繁体词缀头正文和装备名不会重复命中", ItemParsingChecks.TraditionalAffixIsConsumedOnce),
     ("繁体物品剪贴板头通过读取门禁", ItemParsingChecks.TraditionalClipboardHeadersAreAccepted),

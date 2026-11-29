@@ -51,14 +51,17 @@ public static class AffixEngine
     // 首次解析时保存固定表达式，避免35条过滤规则反复挤出静态Regex缓存。
     private static readonly Regex ChineseRarity = new(@"^稀\s*有\s*度\s*[:：]\s*(\S+)");
     private static readonly Regex EnglishRarity = new(@"^Rarity\s*:\s*(\S+)", RegexOptions.IgnoreCase);
-    private const string ChineseAffixKind = @"(?:前[缀綴]|[后後][缀綴])(?:[属屬]性)?(?=\s|[""“])";
+    // 实测星团珠宝客户端变体：「{ ▲ 前缀词缀 "…" }」。{ 与前/后缀之间允许 ▲/▽ 等装饰符号
+    // （任意非字母数字字符），词尾允许「词缀」变体（等价于「属性」）；破碎的/基底等仍以文字开头，不会被符号段吞过。
+    private const string ChineseAffixKind = @"[^\p{L}\p{N}]*?(?:前[缀綴]|[后後][缀綴])(?:[属屬]性|[词詞][缀綴])?(?=\s|[""“])";
     private static readonly Regex ChineseExplicitHeader = new(@"^\{\s*" + ChineseAffixKind);
     private static readonly Regex ChineseFracturedHeader = new(@"^\{\s*破碎的\s+" + ChineseAffixKind);
     private static readonly Regex EnglishFracturedHeader = new(@"^\{\s*Fractured\s+(?:Prefix|Suffix)\s+Modifier\b", RegexOptions.IgnoreCase);
 
     /// <summary>
     /// 解析物品文本为双视图：MatchLines 用于宽松匹配；ExplicitAffixes 用于真实词缀计数。
-    /// 高级描述中的显式词缀头形如 { 前缀属性 ... } / { 後綴 ... } / { Prefix Modifier ... }。
+    /// 高级描述中的显式词缀头形如 { 前缀属性 ... } / { 後綴 ... } / { Prefix Modifier ... }，
+    /// 以及带装饰符号的客户端变体 { ▲ 前缀词缀 ... } / { ▽ 后缀词缀 ... }（星团珠宝实测样本）。
     /// </summary>
     public static ItemParseResult ParseItem(string clipboardText)
         => ParseItem(clipboardText, includeFracturedAffixes: false);
@@ -216,7 +219,7 @@ public static class AffixEngine
 
     private static bool IsExplicitAffixHeader(string line)
     {
-        // 前/后缀类型必须紧跟左花括号；繁体描述可以没有“屬性”。
+        // 前/后缀类型紧跟左花括号，允许 ▲/▽ 等装饰符号；繁体可以没有“屬性”，也可以写成“詞綴”。
         // 階層只是头里的附加信息，不要求它出现，也不把基底/附魔头里的前后缀名字误计数。
         var chinese = ChineseExplicitHeader.IsMatch(line);
         var english = line.Contains("Modifier", StringComparison.OrdinalIgnoreCase) &&
