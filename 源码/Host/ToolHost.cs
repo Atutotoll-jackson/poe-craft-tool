@@ -19,6 +19,7 @@ public sealed class ToolHost : IClickerEnvironment, IKeyLoopEnvironment, ICraftE
         _registry = registry;
         Foreground = new ForegroundDetector();
         Hotkeys = new HotkeyManager(Foreground.IsTargetForeground);
+        HotkeyCapture = new HotkeyCaptureSession(this);
         // InputSimulator 动态取当前 EmergencyCts（审查 D：Reset 后不再持有旧 CTS）+ 前台检测（审查 B）
         Input = new InputSimulator(() => _emergencyCts, Foreground);
         Storage = storage ?? new StorageService();
@@ -43,6 +44,35 @@ public sealed class ToolHost : IClickerEnvironment, IKeyLoopEnvironment, ICraftE
     Task IKeyLoopEnvironment.PressAndReleaseAsync(string key, CancellationToken token)
         => Input.PressAndReleaseAsync(key, token);
     string ICraftEnvironment.DataDirectory => Storage.DataDir;
+    string? ICraftEnvironment.TargetProcess => Foreground.TargetProcess;
+    bool ICraftEnvironment.IsShiftHeld => Input.IsShiftHeld;
+    bool ICraftEnvironment.IsTargetForeground(CraftInputWindow? window) => Input.IsTargetForeground(window);
+    bool ICraftEnvironment.IsKeyDown(ushort virtualKey) => InputSimulator.IsKeyDown(virtualKey);
+    Task<ForegroundWaitResult> ICraftEnvironment.WaitForTargetForegroundAsync(CancellationToken token, CraftInputWindow? window)
+        => Input.WaitForTargetForegroundAsync(token, window);
+    void ICraftEnvironment.ResetCraftClickInterval() => Input.ResetCraftClickInterval();
+    Task ICraftEnvironment.ReleaseAllKeysAsync(CancellationToken token) => Input.ReleaseAllKeysAsync(token);
+    Task ICraftEnvironment.HoldShiftAsync(CancellationToken token, CraftInputWindow? window) => Input.HoldShiftAsync(token, window);
+    Task ICraftEnvironment.ReleaseShiftAsync(CancellationToken token) => Input.ReleaseShiftAsync(token);
+    Task ICraftEnvironment.MoveToAsync(int x, int y, int settleMs, CancellationToken token, CraftInputWindow? window)
+        => Input.MoveToAsync(x, y, settleMs, token, window);
+    Task ICraftEnvironment.RightClickAsync(int x, int y, CancellationToken token, CraftInputWindow? window)
+        => Input.RightClickAsync(x, y, token, window);
+    Task ICraftEnvironment.ShiftClickAsync(int x, int y, int settleMs, CancellationToken token, CraftInputWindow? window)
+        => Input.ShiftClickAsync(x, y, 0, settleMs, token, window);
+    Task ICraftEnvironment.ShiftAltClickAsync(int x, int y, int settleMs, CancellationToken token, CraftInputWindow? window)
+        => Input.ShiftAltClickAsync(x, y, 0, settleMs, token, window);
+    Task ICraftEnvironment.ClickAtExactAsync(int x, int y, int settleMs, CancellationToken token, CraftInputWindow? window)
+        => Input.ClickAtExactAsync(x, y, settleMs, token, window);
+    Task<uint> ICraftEnvironment.CopyItemTextAsync(int beforeMs, int afterMs, bool withAlt, bool captureClipboardSequence,
+        CancellationToken token, CraftInputWindow? window)
+        => Input.CopyItemTextAsync(beforeMs, afterMs, withAlt, captureClipboardSequence, token, window);
+    bool ICraftEnvironment.TryClearClipboard(CancellationToken token) => ClipboardHelper.TryClear(token);
+    string ICraftEnvironment.ReadClipboardText(uint? sequenceBeforeCopy, CancellationToken token)
+        => sequenceBeforeCopy is { } sequence
+            ? ClipboardHelper.GetTextWrittenAfter(sequence, token)
+            : ClipboardHelper.GetText(token);
+    uint ICraftEnvironment.ReadClipboardSequenceNumber() => ClipboardHelper.ReadSequenceNumber();
     void ICraftEnvironment.PlayCompletionSound(string name) => Sound.Play(name);
     void ICraftEnvironment.ShowCompletionNotification(string message) => Notification.Show(message);
     internal bool AutomationSuspendedForUpdate { get; set; }
@@ -85,6 +115,7 @@ public sealed class ToolHost : IClickerEnvironment, IKeyLoopEnvironment, ICraftE
 
     public InputSimulator Input { get; }
     public HotkeyManager Hotkeys { get; }
+    internal HotkeyCaptureSession HotkeyCapture { get; }
     public ForegroundDetector Foreground { get; }
     public StorageService Storage { get; }
     public NotificationService Notification { get; }

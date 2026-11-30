@@ -105,6 +105,9 @@ public sealed class InputSimulator
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT pt);
     [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
     [DllImport("user32.dll")] private static extern uint MapVirtualKey(uint uCode, uint uMapType);
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vKey);
+
+    internal static bool IsKeyDown(ushort virtualKey) => (GetAsyncKeyState(virtualKey) & 0x8000) != 0;
 
     // ── 紧急停止（对应 Python FAILSAFE：光标到屏幕角落 = 强制停止）──
 
@@ -135,6 +138,8 @@ public sealed class InputSimulator
     /// </summary>
     private readonly object _modifierGate = new();
     private bool _shiftHeld;
+    private const string CursorPositionFailureMessage = "鼠标定位失败。请核对录制坐标和游戏与拾刻的运行权限。";
+    private const string ShiftNotHeldMessage = "拾刻未保持 Shift。请重新启动任务。";
 
     internal bool IsShiftHeld
     {
@@ -151,34 +156,49 @@ public sealed class InputSimulator
     /// 防止用户切到桌面后触发 Shift+任务栏点击等系统级副作用。
     /// Shift 不在这里盲目恢复：CraftEngine 必须先重新右键选择当前通货，再恢复 Shift。
     /// </summary>
-    public async Task<ForegroundWaitResult> WaitForTargetForegroundAsync(CancellationToken token)
+    public Task<ForegroundWaitResult> WaitForTargetForegroundAsync(CancellationToken token)
+        => WaitForTargetForegroundAsync(token, null);
+
+    internal bool IsTargetForeground(CraftInputWindow? window, bool startingClick = false)
+        => window is null ? _foreground.IsTargetForeground() : window.Check(_foreground.ReadTargetWindow(), startingClick);
+
+    internal async Task<ForegroundWaitResult> WaitForTargetForegroundAsync(CancellationToken token, CraftInputWindow? window)
     {
+        token.ThrowIfCancellationRequested();
+        if (window is { Recovery: true })
+        {
+            if (!IsTargetForeground(window)) throw new InputSimulationException(CraftInputWindow.LostForegroundMessage);
+            return default;
+        }
         if (string.IsNullOrWhiteSpace(_foreground.TargetProcess))
-            throw new InputSimulationException("未设置目标游戏进程，已阻止模拟输入");
-        if (_foreground.IsTargetForeground()) return default;
+            throw InputFailed("等待前台时未设置目标游戏进程", ForegroundDetector.UnconfiguredTargetMessage);
+        if (IsTargetForeground(window)) return default;
 
         var restoreShift = IsShiftHeld;
         if (restoreShift)
         {
             Diag.Log("[输入] 前台离开游戏，临时释放 Shift");
-            ReleaseKeyOrThrow(KeyCode.Shift, "前台暂停时释放 Shift");
+            ReleaseKeyOrThrow(KeyCode.Shift, "前台暂停时释放 Shift", "Shift");
             SetShiftHeld(false);
             await Task.Delay(50, CancellationToken.None);
         }
 
         Diag.Log($"[输入] AwaitForeground: 等待前台切换至 {_foreground.TargetProcess}");
-        while (!_foreground.IsTargetForeground())
+        while (!IsTargetForeground(window))
             await Task.Delay(200, token);
         Diag.Log("[输入] AwaitForeground: 前台已切换");
 
         return new ForegroundWaitResult(Waited: true, ShiftWasHeld: restoreShift);
     }
 
-    private async Task EnsureForegroundForInputAsync(CancellationToken token)
+    private Task EnsureForegroundForInputAsync(CancellationToken token)
+        => EnsureForegroundForInputAsync(token, null);
+
+    private async Task EnsureForegroundForInputAsync(CancellationToken token, CraftInputWindow? window)
     {
-        var result = await WaitForTargetForegroundAsync(token);
+        var result = await WaitForTargetForegroundAsync(token, window);
         if (result.ShiftWasHeld)
-            throw new InputSimulationException("前台切换期间已释放 Shift；为避免空点，已停止本次输入，请重新启动任务");
+            throw InputFailed("等待前台时已释放 Shift", "切换窗口时，拾刻已松开 Shift。请重新启动任务。");
     }
 
     /// <summary>发送鼠标事件。返回 true=SendInput 报告成功。</summary>
@@ -206,16 +226,12 @@ public sealed class InputSimulator
         return true;
     }
 
-    private static void SendMouseOrThrow(uint flags, string action)
-    {
-        if (!SendMouse(flags))
-            throw new InputSimulationException($"{action}失败，Windows 未接受鼠标输入");
-    }
+    private static void SendMouseOrThrow(uint flags, string action) => SendMouseOrThrow(flags, 0, action);
 
     private static void SendMouseOrThrow(uint flags, uint mouseData, string action)
     {
         if (!SendMouse(flags, mouseData))
-            throw new InputSimulationException($"{action}失败，Windows 未接受鼠标输入");
+            throw InputFailed(action, "鼠标输入发送失败。请核对游戏与拾刻的运行权限。");
     }
 
     /// <summary>
@@ -263,16 +279,28 @@ public sealed class InputSimulator
         return ((ushort)(mappedScanCode & 0xFF), flags);
     }
 
-    private static void PressKeyOrThrow(ushort vk, string action)
+    private static void PressKeyOrThrow(ushort vk, string action, bool copying = false)
     {
         if (!SendKey(vk, up: false))
-            throw new InputSimulationException($"{action}失败，Windows 未接受按键按下输入");
+            throw InputFailed(action, copying
+                ? "复制快捷键发送失败。请核对运行权限，并检查复制快捷键是否冲突。"
+                : "按键输入发送失败。请核对游戏与拾刻的运行权限。");
     }
 
-    private static void ReleaseKeyOrThrow(ushort vk, string action)
+    private static void ReleaseKeyOrThrow(ushort vk, string action, string keys, bool copying = false)
     {
         if (!SendKey(vk, up: true))
-            throw new InputSimulationException($"{action}失败，Windows 未接受按键释放输入");
+            throw KeyReleaseFailed(action, keys, copying);
+    }
+
+    private static InputSimulationException KeyReleaseFailed(string action, string keys, bool copying = false)
+        => InputFailed(action, $"按键释放失败。请将 {keys} 分别按下再松开，然后重试。" +
+                               (copying ? "请检查复制快捷键是否冲突。" : ""));
+
+    private static InputSimulationException InputFailed(string action, string message)
+    {
+        Diag.Log($"[输入] action={action}, result=failed");
+        return new InputSimulationException(message);
     }
 
     // ── 基础操作 ──
@@ -281,29 +309,34 @@ public sealed class InputSimulator
     public Task MoveToAsync(int x, int y, CancellationToken token)
         => MoveToAsync(x, y, 30, token);
 
-    internal async Task MoveToAsync(int x, int y, int settleMs, CancellationToken token)
+    internal async Task MoveToAsync(int x, int y, int settleMs, CancellationToken token, CraftInputWindow? window = null)
     {
+        if (window is { Recovery: true }) await EnsureForegroundForInputAsync(token, window);
+        token.ThrowIfCancellationRequested();
         Updates.UpdateAcceptanceContext.ForbidNativeOperation("SetCursorPos");
         CheckEmergencyStop();
         if (!SetCursorPos(x, y))
         {
             var error = Marshal.GetLastWin32Error();
             Diag.Win32Error($"SetCursorPos({x},{y})", error);
-            throw new InputSimulationException($"移动鼠标到 ({x}, {y}) 失败，Win32 错误码 {error}");
+            throw InputFailed($"移动鼠标到 ({x}, {y})", CursorPositionFailureMessage);
         }
         await Task.Delay(settleMs, token);
     }
 
     /// <summary>右键：MoveTo → 右键（down→0.02s→up）。
     /// down/up 间等待不可取消（防右键残留）。</summary>
-    public async Task RightClickAsync(int x, int y, int _, CancellationToken token)
+    public Task RightClickAsync(int x, int y, int _, CancellationToken token)
+        => RightClickAsync(x, y, token, null);
+
+    internal async Task RightClickAsync(int x, int y, CancellationToken token, CraftInputWindow? window)
     {
-        await EnsureForegroundForInputAsync(token);
-        await InputSendBoundary.WaitThenSendAsync(MoveToAsync(x, y, token),
-            _foreground.IsTargetForeground, CheckEmergencyStop,
+        await EnsureForegroundForInputAsync(token, window);
+        await InputSendBoundary.WaitThenSendAsync(MoveToAsync(x, y, 30, token, window),
+            () => IsTargetForeground(window), CheckEmergencyStop,
             () => SendMouseOrThrow(MOUSEEVENTF_RIGHTDOWN, "鼠标右键按下"), token);
-        await Task.Delay(20, CancellationToken.None);
-        SendMouseOrThrow(MOUSEEVENTF_RIGHTUP, "鼠标右键抬起");
+        try { await Task.Delay(20, CancellationToken.None); }
+        finally { SendMouseOrThrow(MOUSEEVENTF_RIGHTUP, "鼠标右键抬起"); }
     }
 
     /// <summary>
@@ -312,38 +345,40 @@ public sealed class InputSimulator
     public Task ShiftClickAsync(int x, int y, int delayMs, CancellationToken token)
         => ShiftClickAsync(x, y, delayMs, 30, token);
 
-    internal async Task ShiftClickAsync(int x, int y, int delayMs, int settleMs, CancellationToken token)
+    internal Task ShiftClickAsync(int x, int y, int delayMs, int settleMs, CancellationToken token, CraftInputWindow? window = null)
     {
-        await SendCraftMouseClickAsync(PrepareCraftClickAsync(x, y, delayMs, settleMs, token), token);
+        return SendCraftMouseClickAsync(PrepareCraftClickAsync(x, y, delayMs, settleMs, token, window), token, window);
     }
 
     /// <summary>常驻改造/点金并保持 Shift 时，用 Alt 临时点击配对通货；返回前必释放 Alt。</summary>
-    internal async Task ShiftAltClickAsync(int x, int y, int delayMs, int settleMs, CancellationToken token)
+    internal async Task ShiftAltClickAsync(int x, int y, int delayMs, int settleMs, CancellationToken token, CraftInputWindow? window = null)
     {
         if (!IsShiftHeld)
-            throw new InputSimulationException("快捷通货操作要求持续按住 Shift，已停止本次输入");
-        await PrepareCraftClickAsync(x, y, delayMs, settleMs, token);
-        await EnsureForegroundForInputAsync(token);
+            throw InputFailed("准备快捷通货时未保持 Shift", ShiftNotHeldMessage);
+        await PrepareCraftClickAsync(x, y, delayMs, settleMs, token, window);
+        await EnsureForegroundForInputAsync(token, window);
         if (!IsShiftHeld)
-            throw new InputSimulationException("快捷通货操作前 Shift 已释放，已停止本次输入");
+            throw InputFailed("按下快捷通货前未保持 Shift", ShiftNotHeldMessage);
 
         await CraftAltClick.RunAsync(
-            () => PressKeyOrThrow(KeyCode.Alt, "快捷通货的 Alt 按下"),
-            () => ReleaseKeyOrThrow(KeyCode.Alt, "快捷通货的 Alt 释放"),
+            () => PressCraftKey(KeyCode.Alt, "快捷通货的 Alt 按下", token, window),
+            () => ReleaseKeyOrThrow(KeyCode.Alt, "快捷通货的 Alt 释放", "Alt"),
             async clickToken =>
             {
                 clickToken.ThrowIfCancellationRequested();
                 // Alt 已按下时不长时间等待前台，退出本次动作以免在桌面残留。
-                if (!_foreground.IsTargetForeground() || !IsShiftHeld)
-                    throw new InputSimulationException("快捷通货期间游戏失去前台或 Shift 已释放，已停止本次输入");
+                var inForeground = IsTargetForeground(window);
+                if (!inForeground || !IsShiftHeld)
+                    throw InputFailed("快捷通货期间游戏失去前台或 Shift 已释放",
+                        inForeground ? ShiftNotHeldMessage : InputSendBoundary.ForegroundCheckFailureMessage);
                 CheckEmergencyStop();
-                await SendCraftMouseClickAsync(Task.CompletedTask, clickToken);
+                await SendCraftMouseClickAsync(Task.CompletedTask, clickToken, window);
             }, Task.Delay, token);
     }
 
-    private async Task PrepareCraftClickAsync(int x, int y, int delayMs, int settleMs, CancellationToken token)
+    private async Task PrepareCraftClickAsync(int x, int y, int delayMs, int settleMs, CancellationToken token, CraftInputWindow? window)
     {
-        await MoveCursorForCraftAsync(x, y, settleMs, jitter: true, token);
+        await MoveCursorForCraftAsync(x, y, settleMs, jitter: true, token, window);
         await WaitForCraftClickIntervalAsync(delayMs, token);
         CheckEmergencyStop();
     }
@@ -352,10 +387,10 @@ public sealed class InputSimulator
     /// 把光标放到工艺点击目标上。装备位置用 ±10px 抖动；
     /// 庄园工艺按钮是小按钮，必须 jitter:false 按录制坐标原样落点。
     /// </summary>
-    private async Task MoveCursorForCraftAsync(int x, int y, int settleMs, bool jitter, CancellationToken token)
+    private async Task MoveCursorForCraftAsync(int x, int y, int settleMs, bool jitter, CancellationToken token, CraftInputWindow? window)
     {
         Updates.UpdateAcceptanceContext.ForbidNativeOperation("SetCursorPos(craft)");
-        await EnsureForegroundForInputAsync(token);
+        await EnsureForegroundForInputAsync(token, window);
         var targetX = jitter ? x + Random.Shared.Next(-10, 11) : x;
         var targetY = jitter ? y + Random.Shared.Next(-10, 11) : y;
         CheckEmergencyStop();
@@ -363,76 +398,63 @@ public sealed class InputSimulator
         {
             var error = Marshal.GetLastWin32Error();
             Diag.Win32Error($"SetCursorPos({targetX},{targetY})", error);
-            throw new InputSimulationException(jitter
-                ? "移动鼠标到装备位置失败"
-                : $"移动鼠标到 ({x}, {y}) 失败，Win32 错误码 {error}");
+            throw InputFailed($"移动鼠标到 ({x}, {y})", CursorPositionFailureMessage);
         }
         await Task.Delay(settleMs, token);
     }
 
-    private async Task SendCraftMouseClickAsync(Task preparation, CancellationToken token)
+    private async Task SendCraftMouseClickAsync(Task preparation, CancellationToken token, CraftInputWindow? window)
     {
-        await InputSendBoundary.WaitThenSendAsync(preparation, _foreground.IsTargetForeground,
+        await InputSendBoundary.WaitThenSendAsync(preparation, () => IsTargetForeground(window, startingClick: true),
             CheckEmergencyStop, () =>
             {
                 MarkCraftClick();
                 SendMouseOrThrow(MOUSEEVENTF_LEFTDOWN, "鼠标左键按下");
+                window?.ClickSent();
             }, token);
-        await Task.Delay(20, CancellationToken.None);
-        SendMouseOrThrow(MOUSEEVENTF_LEFTUP, "鼠标左键抬起");
+        try { await Task.Delay(20, CancellationToken.None); }
+        finally { SendMouseOrThrow(MOUSEEVENTF_LEFTUP, "鼠标左键抬起"); }
     }
 
     /// <summary>
     /// 固定坐标左键一次，不加随机偏移。庄园工艺按钮是界面上的小按钮，
     /// 装备位置用的 ±10px 抖动会点空，因此这条路径按录制坐标原样落点。
     /// </summary>
-    internal async Task ClickAtExactAsync(int x, int y, int settleMs, CancellationToken token)
+    internal async Task ClickAtExactAsync(int x, int y, int settleMs, CancellationToken token, CraftInputWindow? window = null)
     {
-        await MoveCursorForCraftAsync(x, y, settleMs, jitter: false, token);
-        await SendCraftMouseClickAsync(Task.CompletedTask, token);
+        await MoveCursorForCraftAsync(x, y, settleMs, jitter: false, token, window);
+        await SendCraftMouseClickAsync(Task.CompletedTask, token, window);
     }
 
     /// <summary>普通左键点击（当前位置）。down/up 间不可取消（原子）。</summary>
-    public async Task ClickAsync(int delayMs, CancellationToken token)
-    {
-        await EnsureForegroundForInputAsync(token);
-        CheckClickerSafetyStop();
-        SendMouseOrThrow(MOUSEEVENTF_LEFTDOWN, "鼠标左键按下");
-        try
-        {
-            await Task.Delay(20, CancellationToken.None);
-        }
-        finally
-        {
-            SendMouseOrThrow(MOUSEEVENTF_LEFTUP, "鼠标左键抬起");
-        }
-        if (delayMs > 0) await Task.Delay(delayMs, token);
-    }
+    public Task ClickAsync(int delayMs, CancellationToken token)
+        => ClickAtCursorAsync(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+            "鼠标左键按下", "鼠标左键抬起", delayMs, token);
 
     /// <summary>右键点击（当前位置）。down/up 间不可取消（原子）。</summary>
-    public async Task RightClickAsync(int delayMs, CancellationToken token)
+    public Task RightClickAsync(int delayMs, CancellationToken token)
+        => ClickAtCursorAsync(MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
+            "鼠标右键按下", "鼠标右键抬起", delayMs, token);
+
+    private async Task ClickAtCursorAsync(uint down, uint up, string pressDescription, string releaseDescription,
+        int delayMs, CancellationToken token)
     {
-        await EnsureForegroundForInputAsync(token);
-        CheckClickerSafetyStop();
-        SendMouseOrThrow(MOUSEEVENTF_RIGHTDOWN, "鼠标右键按下");
-        try
-        {
-            await Task.Delay(20, CancellationToken.None);
-        }
-        finally
-        {
-            SendMouseOrThrow(MOUSEEVENTF_RIGHTUP, "鼠标右键抬起");
-        }
-        if (delayMs > 0) await Task.Delay(delayMs, token);
+        await InputSendBoundary.ClickWhenForegroundAsync(EnsureForegroundForInputAsync, _foreground.IsTargetForeground,
+            CheckClickerSafetyStop, () => SendMouseOrThrow(down, pressDescription),
+            static () => Task.Delay(20, CancellationToken.None), () => SendMouseOrThrow(up, releaseDescription),
+            token).ConfigureAwait(false);
+        if (delayMs > 0) await Task.Delay(delayMs, token).ConfigureAwait(false);
     }
 
     // ── Shift 管理 ──
 
-    public async Task HoldShiftAsync(CancellationToken token)
+    public Task HoldShiftAsync(CancellationToken token) => HoldShiftAsync(token, null);
+
+    internal async Task HoldShiftAsync(CancellationToken token, CraftInputWindow? window)
     {
-        await EnsureForegroundForInputAsync(token);
+        await EnsureForegroundForInputAsync(token, window);
         CheckEmergencyStop();
-        PressKeyOrThrow(KeyCode.Shift, "按住 Shift");
+        PressCraftKey(KeyCode.Shift, "按住 Shift", token, window);
         SetShiftHeld(true);
         await Task.Delay(50, token);
     }
@@ -441,7 +463,7 @@ public sealed class InputSimulator
     {
         try
         {
-            ReleaseKeyOrThrow(KeyCode.Shift, "释放 Shift");
+            ReleaseKeyOrThrow(KeyCode.Shift, "释放 Shift", "Shift");
         }
         finally
         {
@@ -458,7 +480,7 @@ public sealed class InputSimulator
         var controlOk = SendKey(KeyCode.Control, up: true);
         var altOk = SendKey(KeyCode.Alt, up: true);
         if (!shiftOk || !controlOk || !altOk)
-            throw new InputSimulationException("释放 Shift/Ctrl/Alt 失败，Windows 未接受全部按键释放输入");
+            throw KeyReleaseFailed("释放 Shift/Ctrl/Alt", "Shift、Ctrl、Alt");
         await Task.Delay(50, token);
     }
 
@@ -474,19 +496,17 @@ public sealed class InputSimulator
 
     // ── 键盘 ──
 
-    /// <summary>Ctrl+C（PoE 3.29高级物品文本；Shift保持按住）。剪贴板到达由调用方轮询。</summary>
-    public Task CtrlCAsync(int _, CancellationToken token)
-        => CopyItemTextAsync(20, 20, withAlt: false, captureClipboardSequence: false, token);
-
+    /// <summary>发送高级物品复制组合键，保持调用方的 Shift 状态。剪贴板由调用方轮询。</summary>
     internal async Task<uint> CopyItemTextAsync(int beforeMs, int afterMs, bool withAlt,
-        bool captureClipboardSequence, CancellationToken token)
+        bool captureClipboardSequence, CancellationToken token, CraftInputWindow? window = null)
     {
-        await EnsureForegroundForInputAsync(token);
+        await EnsureForegroundForInputAsync(token, window);
         uint sequenceBeforeCopy = 0;
         var pressDescription = withAlt ? "Ctrl+Alt+C 的按键按下" : "Ctrl+C 的按键按下";
         var releaseDescription = withAlt ? "Ctrl+Alt+C 的按键释放" : "Ctrl+C 的按键释放";
+        var keys = withAlt ? "Ctrl、Alt、C" : "Ctrl、C";
         await InputSendBoundary.WaitThenSendAsync(Task.Delay(beforeMs, token),
-            _foreground.IsTargetForeground, CheckEmergencyStop, () =>
+            () => IsTargetForeground(window), CheckEmergencyStop, () =>
             {
                 if (captureClipboardSequence)
                 {
@@ -495,8 +515,8 @@ public sealed class InputSimulator
                     token.ThrowIfCancellationRequested();
                 }
                 CraftCopyShortcut.Send(
-                    key => PressKeyOrThrow(key, pressDescription),
-                    key => ReleaseKeyOrThrow(key, releaseDescription),
+                    key => PressCraftKey(key, pressDescription, token, window, copying: true),
+                    key => ReleaseKeyOrThrow(key, releaseDescription, keys, copying: true),
                     key => SendKey(key, up: true), withAlt);
             }, token);
         if (captureClipboardSequence && sequenceBeforeCopy == 0) return 0;
@@ -504,8 +524,17 @@ public sealed class InputSimulator
         return sequenceBeforeCopy;
     }
 
+    private void PressCraftKey(ushort key, string description, CancellationToken token, CraftInputWindow? window, bool copying = false)
+    {
+        if (window is { Recovery: true })
+            InputSendBoundary.SendWhenForeground(() => IsTargetForeground(window), CheckEmergencyStop,
+                () => PressKeyOrThrow(key, description, copying), token);
+        else
+            PressKeyOrThrow(key, description, copying);
+    }
+
     public void KeyDown(string key) => PressKeyOrThrow(KeyCode.Parse(key), $"按下 {key}");
-    public void KeyUp(string key) => ReleaseKeyOrThrow(KeyCode.Parse(key), $"释放 {key}");
+    public void KeyUp(string key) => ReleaseKeyOrThrow(KeyCode.Parse(key), $"释放 {key}", key);
 
     /// <summary>
     /// 逐字符输入文本（KEYEVENTF_UNICODE，不依赖键盘布局；对齐 Python keyboard.write）。
@@ -519,7 +548,7 @@ public sealed class InputSimulator
     public Task SendChatCommandAsync(string command, CancellationToken token)
         => ForegroundCommandInput.SendAsync(command, _foreground.IsTargetForeground, CheckEmergencyStop,
             () => PressKeyOrThrow(0x0D, "打开或发送聊天命令"),
-            () => ReleaseKeyOrThrow(0x0D, "释放聊天命令的 Enter"),
+            () => ReleaseKeyOrThrow(0x0D, "释放聊天命令的 Enter", "Enter"),
             SendKeyUnicodeOrThrow, Task.Delay, token);
 
     private static void SendKeyUnicodeOrThrow(char ch, bool down)
@@ -543,7 +572,7 @@ public sealed class InputSimulator
         {
             var error = Marshal.GetLastWin32Error();
             Diag.Win32Error($"SendInput(unicode=0x{(int)ch:X4},down={down})", error);
-            throw new InputSimulationException($"输入字符失败，Win32 错误码 {error}");
+            throw InputFailed($"回城命令字符输入 (down={down})", "回城命令输入失败。请核对游戏与拾刻的运行权限。");
         }
     }
 
@@ -553,7 +582,7 @@ public sealed class InputSimulator
         var vk = KeyCode.Parse(key);
         PressKeyOrThrow(vk, $"按下 {key}");
         Thread.Sleep(10); // 小延迟确保游戏能收到按下事件
-        ReleaseKeyOrThrow(vk, $"释放 {key}");
+        ReleaseKeyOrThrow(vk, $"释放 {key}", key);
     }
 
     /// <summary>
@@ -570,7 +599,7 @@ public sealed class InputSimulator
         if (!mouseButton)
         {
             vk = KeyCode.Parse(key);
-            if (vk == 0) throw new InputSimulationException($"无法识别按键“{key}”");
+            if (vk == 0) throw InputFailed($"解析按键 {key}", $"无法识别按键「{key}」。请重新录制。");
         }
 
         token.ThrowIfCancellationRequested();
@@ -589,7 +618,7 @@ public sealed class InputSimulator
         finally
         {
             if (mouseButton) SendMouseOrThrow(MOUSEEVENTF_XUP, mouseData, $"释放 {key}");
-            else ReleaseKeyOrThrow(vk, $"释放 {key}");
+            else ReleaseKeyOrThrow(vk, $"释放 {key}", key);
         }
         return true;
     }
@@ -622,7 +651,12 @@ public sealed class InputSimulator
         => Math.Max(0, configuredMs - (int)Math.Max(0, elapsedMs));
 }
 
-public sealed class InputSimulationException(string message) : InvalidOperationException(message);
+public sealed class InputSimulationException : InvalidOperationException
+{
+    public InputSimulationException(string message) : base(message) { }
+
+    internal InputSimulationException(string message, Exception innerException) : base(message, innerException) { }
+}
 
 public readonly record struct ForegroundWaitResult(bool Waited, bool ShiftWasHeld);
 

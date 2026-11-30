@@ -37,7 +37,24 @@ public static class ToolEnablement
         if (tool is not IEnableableTool enableable)
             return ToolEnablementResult.Fail($"{tool.Name}不支持启用状态");
         if (enableable.IsEnabled == enabled)
-            return ToolEnablementResult.Ok(enabled ? $"已启用{tool.Name}" : $"已停用{tool.Name}");
+        {
+            // 状态没变也要重建一次：设置页直写、上次注册失败或异常退出都可能留下
+            // 与当前启用集合不一致的旧热键，重复拨动开关应当能自愈。
+            try
+            {
+                var issues = registerCurrent();
+                if (issues.Count == 0)
+                    return ToolEnablementResult.Ok(enabled ? $"已启用{tool.Name}" : $"已停用{tool.Name}");
+                Diag.Log($"[启用状态] {tool.Name}状态未变但热键重建失败: {string.Join(" | ", issues)}");
+                return ToolEnablementResult.Fail(
+                    $"无法确认{tool.Name}的热键状态，热键重建失败：\n{string.Join("\n", issues)}");
+            }
+            catch (Exception ex)
+            {
+                Diag.Log($"[启用状态] {tool.Name}状态未变但热键重建异常: {ex}");
+                return ToolEnablementResult.Fail($"无法确认{tool.Name}的热键状态：{ex.Message}");
+            }
+        }
 
         var previous = enableable.IsEnabled;
         var registrationAttempted = false;
@@ -127,16 +144,11 @@ public static class ToolEnablement
 
     private static string? ValidateHotkeySlotState(ToolHost host, bool enabling)
     {
-        var providers = host.RegisteredTools.OfType<IHotkeySlotConflictProvider>().ToArray();
-        if (providers.Any(provider => provider.IsCapturingHotkeySlot))
+        if (host.HotkeyCapture.IsActive)
             return "正在录制输入按键，请先完成或取消录制后再修改工具启用状态。";
         if (!enabling) return null;
 
-        var slots = host.RegisteredTools
-            .Where(tool => tool is not IEnableableTool enableable || enableable.IsEnabled)
-            .OfType<IHotkeySlotConflictProvider>()
-            .SelectMany(provider => provider.GetEnabledHotkeySlots())
-            .ToArray();
+        var slots = HotkeyConflictRules.GetEnabledSlots(host);
         if (slots.Length == 0) return null;
 
         var hotkeys = host.BuildHotkeyRequests()

@@ -1,4 +1,3 @@
-using System.Reflection;
 using System.Windows;
 using ShiKe.Host;
 using ShiKe.Tools.Craft;
@@ -14,7 +13,7 @@ internal static class CraftAuditFixChecks
         var inputCalls = 0;
         var cleanupCalls = 0;
         var engine = new CraftEngine(new ToolHost(new ToolRegistry()),
-            (_, _, _) => { workCalls++; return Task.CompletedTask; },
+            (_, _) => { workCalls++; return Task.CompletedTask; },
             token =>
             {
                 if (token.CanBeCanceled) inputCalls++;
@@ -47,21 +46,23 @@ internal static class CraftAuditFixChecks
         var secondStopped = Signal();
         var runCalls = 0;
         var cleanups = 0;
+        CraftRun? firstRun = null;
         CraftRules? secondRules = null;
         IReadOnlyDictionary<string, Point>? secondCoordinates = null;
         var engine = new CraftEngine(new ToolHost(new ToolRegistry()),
-            async (rules, coordinates, token) =>
+            async (run, token) =>
             {
                 if (Interlocked.Increment(ref runCalls) == 1)
                 {
+                    firstRun = run;
                     firstStarted.TrySetResult();
                     await finishFirst.Task;
                     token.ThrowIfCancellationRequested();
                 }
                 else
                 {
-                    secondRules = rules;
-                    secondCoordinates = coordinates;
+                    secondRules = run.Request.Rules;
+                    secondCoordinates = run.Request.Coordinates;
                     secondStarted.TrySetResult();
                 }
             }, async token =>
@@ -83,9 +84,9 @@ internal static class CraftAuditFixChecks
             Start(engine, nextRules, nextCoordinates);
             nextRules.PrimaryAffixes.Clear();
             nextCoordinates["item"] = new Point(999, 999);
-            Equal("第一轮", Field<CraftRules>(engine, "_rules").PrimaryAffixes.Single().Text,
+            Equal("第一轮", firstRun!.Request.Rules.PrimaryAffixes.Single().Text,
                 "待运行请求不能覆盖旧任务仍在访问的规则字段");
-            Equal(new Point(100, 100), Field<Dictionary<string, Point>>(engine, "_coordinates")["item"],
+            Equal(new Point(100, 100), firstRun.Request.Coordinates["item"],
                 "待运行请求不能覆盖旧任务仍在访问的坐标字段");
             finishFirst.TrySetResult();
             Await(firstCleanup.Task);
@@ -113,13 +114,11 @@ internal static class CraftAuditFixChecks
         var finishCleanup = Signal();
         var runCalls = 0;
         var stoppedEvents = 0;
-        CraftEngine? engine = null;
-        engine = new CraftEngine(host,
-            async (_, _, token) =>
+        var engine = new CraftEngine(host,
+            async (run, token) =>
             {
                 Interlocked.Increment(ref runCalls);
-                typeof(CraftEngine).GetMethod("ReportStatus", BindingFlags.Instance | BindingFlags.NonPublic)!
-                    .Invoke(engine, new object[] { "第一轮运行中", true });
+                run.ReportStatus("第一轮运行中", force: true);
                 firstStarted.TrySetResult();
                 await WaitForCancellation(token);
             }, async token =>
@@ -165,7 +164,7 @@ internal static class CraftAuditFixChecks
             var pollExited = 0;
             var errors = new List<string>();
             var engine = new CraftEngine(new ToolHost(new ToolRegistry()),
-                async (_, _, token) =>
+                async (_, token) =>
                 {
                     await pollStarted.Task;
                     workStarted.TrySetResult();
@@ -188,7 +187,8 @@ internal static class CraftAuditFixChecks
                 Await(stopped.Task);
                 Equal(1, pollExited, $"{ending}路径必须在停止事件前结束停止键轮询");
                 Equal(ending == "exception" ? 1 : 0, errors.Count, "原运行错误应保留，取消不应伪报错误");
-                if (ending == "exception") Require(errors[0].Contains("受控洗装失败"), "原异常不能被清理覆盖");
+                if (ending == "exception")
+                    Require(errors[0].Contains("洗词缀运行失败") && errors[0].Contains("反馈诊断日志"), "未分类异常仍须发布运行失败提示");
             }
             finally { Shutdown(engine); }
         }
@@ -199,27 +199,16 @@ internal static class CraftAuditFixChecks
         var stopped = Signal();
         var runCalls = 0;
         var successEvents = 0;
-        CraftEngine? engine = null;
-        engine = new CraftEngine(new ToolHost(new ToolRegistry()),
-            (_, _, token) =>
+        var engine = new CraftEngine(new ToolHost(new ToolRegistry()),
+            (run, token) =>
             {
                 if (Interlocked.Increment(ref runCalls) == 1)
-                {
-                    try
-                    {
-                        typeof(CraftEngine).GetMethod("OnSuccess", BindingFlags.Instance | BindingFlags.NonPublic)!
-                            .Invoke(engine, new object[] { token });
-                    }
-                    catch (TargetInvocationException error) when (error.InnerException is OperationCanceledException cancelled)
-                    {
-                        throw cancelled;
-                    }
-                }
+                    run.OnSuccess(token);
                 return Task.CompletedTask;
             }, _ => Task.CompletedTask, WaitForCancellation);
         engine.StatusUpdated += status =>
         {
-            if (!status.Text.StartsWith("匹配成功!", StringComparison.Ordinal)) return;
+            if (!status.Text.StartsWith("匹配成功", StringComparison.Ordinal)) return;
             engine.Stop();
             Start(engine, Rules("新请求"), Coordinates(200));
         };
@@ -255,74 +244,14 @@ internal static class CraftAuditFixChecks
                 "{ 后缀属性 \"测试后缀\" (等阶: 1) }\n禁用");
             var result = AffixEngine.CheckAffixes(item, rules);
             Require(result.HasExclude, "样本必须触发实际解析后的排除匹配");
-            Equal(Mode3MagicDecision.ContinueAlteration,
+            Equal(FlowRoute.Next(Currency.Alteration),
                 CraftDecisions.AfterAugmentation(result.TotalHits, Math.Max(0, total - 1), result.HasExclude),
                 "增幅排除命中不能因阈值为零而进入富豪");
-            Equal(Mode3MagicDecision.ProceedToRegal,
+            Equal(FlowRoute.Next(Currency.Regal),
                 CraftDecisions.AfterAugmentation(Math.Max(0, total - 1), Math.Max(0, total - 1), false),
                 "无排除且达阈值仍必须进入富豪，保留原边界");
         }
     }
-
-    public static void FracturedAlterationRepeatsOnlyOneSuccessfulCopy() => OnSta(() =>
-    {
-        var engine = new CraftEngine(new ToolHost(new ToolRegistry()), null, _ => Task.CompletedTask);
-        try
-        {
-            var fractured = new CraftItemSnapshot(CraftLoopChecks.FracturedAmulet, includeFracturedAffixes: true);
-            var withSuffix = fractured.Text.Replace("+62(60-64) 最大魔力",
-                "+62(60-64) 最大魔力\n{ 后缀属性 \"恢复之\" (等阶：2) }\n你的攻击击中每个敌人会回复 3 生命",
-                StringComparison.Ordinal);
-            var ordinary = new CraftItemSnapshot(fractured.Text.Replace("破碎的 ", "", StringComparison.Ordinal)
-                .Replace("分裂之物", "分裂", StringComparison.Ordinal));
-            var wrongRarity = fractured.Text.Replace("魔法", "稀有", StringComparison.Ordinal);
-
-            foreach (var mode in new[] { CraftMode.Single, CraftMode.AltAug })
-            {
-                Field<CraftRules>(engine, "_rules").Mode = mode;
-                Equal(withSuffix, ReadAlteration(withSuffix).Text, "有变化的首份物品文本应立即判定");
-                Equal(withSuffix, ReadAlteration(fractured.Text, withSuffix).Text, "复查读到变化时使用最新词缀");
-                Equal(fractured.Text, ReadAlteration(fractured.Text, fractured.Text).Text, "两份相同的有效复制即可放行");
-                Equal(fractured.Text, ReadAlteration(null, fractured.Text, null, fractured.Text).Text,
-                    "空复制不能计入两份相同文本，仍须等待下一份有效文本");
-            }
-
-            RequireRegularFailure(ordinary, CraftCurrencyOperation.Alteration, startedOnFracturedItem: true);
-            RequireRegularFailure(fractured, CraftCurrencyOperation.Alteration, startedOnFracturedItem: false);
-            RequireRegularFailure(fractured, CraftCurrencyOperation.Augmentation, startedOnFracturedItem: true);
-            RequireRegularFailure(fractured, CraftCurrencyOperation.Alteration, startedOnFracturedItem: true,
-                secondCopy: wrongRarity);
-
-            CraftItemSnapshot ReadAlteration(params string?[] copies)
-            {
-                var queue = new Queue<string?>(copies);
-                var item = engine.WaitForExpectedTransitionAsync(fractured, CraftCurrencyOperation.Alteration, "改造石",
-                    CancellationToken.None, startedOnFracturedItem: true, copyItem: _ => Task.FromResult(queue.Dequeue()))
-                    .GetAwaiter().GetResult();
-                Equal(0, queue.Count, "符合条件的改造应在指定的有效复制次数内完成");
-                return item;
-            }
-
-            void RequireRegularFailure(CraftItemSnapshot baseline, CraftCurrencyOperation operation,
-                bool startedOnFracturedItem, string? secondCopy = null)
-            {
-                var copies = 0;
-                try
-                {
-                    engine.WaitForExpectedTransitionAsync(baseline, operation, "测试通货", CancellationToken.None,
-                        startedOnFracturedItem, _ => Task.FromResult<string?>(++copies == 2 && secondCopy is not null
-                            ? secondCopy : baseline.Text)).GetAwaiter().GetResult();
-                }
-                catch (InvalidOperationException error) when (error.Message.Contains("未观察到预期物品变化", StringComparison.Ordinal))
-                {
-                    Equal(10, copies, "常规校验仍按默认阈值拒绝相同或异常的转换");
-                    return;
-                }
-                throw new InvalidOperationException("常规校验不能按相同文本放行");
-            }
-        }
-        finally { Shutdown(engine); }
-    });
 
     private static CraftRules Rules(string target)
     {
@@ -343,8 +272,6 @@ internal static class CraftAuditFixChecks
     private static Task WaitForCancellation(CancellationToken token) => Task.Delay(Timeout.Infinite, token);
     private static TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
     private static void Await(Task task) => task.WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
-    private static T Field<T>(CraftEngine engine, string name)
-        => (T)typeof(CraftEngine).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(engine)!;
     private static void Shutdown(CraftEngine engine)
         => Require(engine.Shutdown(TimeSpan.FromSeconds(2)), "无输入洗装验证必须结束常驻任务");
 

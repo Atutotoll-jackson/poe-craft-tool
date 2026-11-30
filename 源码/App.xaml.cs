@@ -69,6 +69,10 @@ public partial class App : Application
         };
         _startup.Mark("进入启动函数");
 
+        // 提权重启：新实例先等旧实例退出，再抢单实例锁，避免父进程仍持锁导致误判“已在运行”。
+        if (AdminLaunchPolicy.TryReadHandoff(e.Args, out var elevationHandoff))
+            AdminLaunchPolicy.WaitForPreviousExit(elevationHandoff, TimeSpan.FromSeconds(5));
+
         if (!TryAcquireSingleInstance())
         {
             ThemedMessageBox.Show(
@@ -94,6 +98,8 @@ public partial class App : Application
 
         Diag.ClearOldLog();
         Diag.Log("=== 拾刻启动 ===");
+        Diag.Log($"[诊断] 停机诊断版已启用 build={StopDiagnostics.Build}");
+        Diag.Log($"[软停] 统一无变化策略 N={CraftStateSync.RequiredSameCopies} K={CraftStateSync.ReselectAtWindow} M={CraftStateSync.StallWindowLimit}");
         void MarkStartup(string stage) => _startup.Mark(stage);
         MarkStartup("取得单实例锁");
 
@@ -141,7 +147,8 @@ public partial class App : Application
         }
         MarkStartup("工具初始化与设置加载完成");
 
-        _mainWindow = new MainWindow(registry, _host);
+        _mainWindow = new MainWindow(registry, _host,
+            offerElevation: _updateAcceptance is null && !_startupProfile);
         if (_updateStartup is { IsRollback: false } || _updateAcceptance is not null) _mainWindow.IsEnabled = false;
         _mainWindow.ContentRendered += OnMainWindowFirstRender;
         if (_startupProfile || _updateAcceptance is not null) _mainWindow.ShowActivated = false;
@@ -380,7 +387,7 @@ public partial class App : Application
     private void RegisterHotkeys()
     {
         if (_host is null) return;
-        var conflicts = _host.Hotkeys.RegisterAll(_host.BuildHotkeyRequests());
+        var conflicts = _host.Hotkeys.ReRegister(_host.BuildHotkeyRequests());
         if (conflicts.Count > 0)
         {
             ThemedMessageBox.Show("检测到热键冲突：\n\n" + string.Join("\n", conflicts),
@@ -681,8 +688,7 @@ public partial class App : Application
         }
         if (!_startupProfile && _updateAcceptance is null && _settingsLoadedSuccessfully && saveErrors.Count > 0 &&
             !(_updateStartup is { IsRollback: false } && !_updateHealthConfirmed))
-            NotificationService.ShowConfigurationError("退出时部分配置未能保存或清理，请保留 data/debug.log。\n\n" +
-                                                       string.Join("\n\n", saveErrors.Distinct()));
+            NotificationService.ShowExitConfigurationError(saveErrors);
     }
 
     protected override void OnSessionEnding(SessionEndingCancelEventArgs e)

@@ -86,6 +86,7 @@ internal static class AppearanceChecks
             hideout.LoadSettings(JsonSerializer.SerializeToElement(new { enabled = true }));
             potion.LoadSettings(JsonSerializer.SerializeToElement(new { enabled = true }));
             keyLoop.Slots[0].Enabled = true;
+            keyLoop.Slots[1].DelaySeconds = 0.16;
             window = new MainWindow(registry, host) { ShowActivated = false, ShowInTaskbar = false };
             var settingsBeforeShow = File.ReadAllBytes(Path.Combine(host.Storage.DataDir, "settings.json"));
             CheckFirstFrameSwitches(window, window.Show);
@@ -258,6 +259,7 @@ internal static class AppearanceChecks
                 {
                     var loopPage = (FrameworkElement)content.Content;
                     UiAuditFixChecks.InvalidDelayEditKeepsPrevious((KeyLoopPage)loopPage, keyLoop, host.Storage);
+                    CheckKeyLoopInputMethod(loopPage, keyLoop, host);
                     Find<Button>(loopPage, "MoreButton").RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                     Pump();
                     Require(Find<StackPanel>(loopPage, "SlotPanel").Children.Cast<Border>().All(row => row.IsVisible), "加载更多应显示十个槽位");
@@ -268,7 +270,11 @@ internal static class AppearanceChecks
                             "默认尺寸展开十槽后，收起按钮仍须完整可见");
                 }
                 if (content.Content is PotionPage potionPage)
+                {
+                    Require(host.Storage.LoadSettings()["keyloop"]!["slots"]![1]!["delay_s"]!.GetValue<double>() == 0.16,
+                        "切出按键循环页面后仍应保留原精度");
                     CheckPotionPage(window, potionPage, potion, host);
+                }
                 Snapshot(window, $"T11-WPF-{tools[index].Id}.png");
             }
             CheckFirstFrameSwitches(window, () => nav.SelectedIndex = 0);
@@ -348,7 +354,9 @@ internal static class AppearanceChecks
             UiPerformanceChecks.CheckPages(window, page, (ClickerPage)clicker.CreatePage(),
                 (KeyLoopPage)keyLoop.CreatePage(), settings);
             ReleaseNotesWindowChecks.Check(window);
+            FaqChecks.Check(window);
             ConfigurationReviewChecks.CheckCraftDelayPage(window);
+            CraftMapPageChecks.CheckPages(page, craft, host, window);
             window.WindowState = WindowState.Minimized;
             Pump();
             Require(panels.All(panel => !FlowingGradient.IsAnimating(panel)), "最小化后应暂停动画");
@@ -490,11 +498,13 @@ internal static class AppearanceChecks
         Require(!controls.IsVisible && !secondary.IsVisible && Find<TextBlock>(page, "SingleHitHint").IsVisible,
                 "单通货去掉自定义数量和次池，只显示一命中规则");
         page.CollectRulesFromUi();
-        Require(craft.Rules.PrimaryHitCount == 1 && craft.Rules.SecondaryHitCount == 0,
-                "单通货保存和运行规则固定主1次0");
+        Require(craft.Rules.RequiredPrimaryHits == 1 && craft.Rules.RequiredSecondaryHits == 0 &&
+                craft.Rules.PrimaryHitCount == 3 && craft.Rules.SecondaryHitCount == 3,
+                "单通货运行固定主1次0，装备共享编辑数量仍为3+3");
         var saved = host.Storage.LoadRules()!;
-        Require(saved["primary_hit_count"]!.GetValue<int>() == 1 && saved["secondary_hit_count"]!.GetValue<int>() == 0,
-                "单通货必须真正保存一命中规则");
+        Require(saved["primary_hit_count"]!.GetValue<int>() == 1 && saved["secondary_hit_count"]!.GetValue<int>() == 0 &&
+                craft.Rules.PrimaryHitCount == 3 && craft.Rules.SecondaryHitCount == 3,
+                "单通货保存固定1/0，不回写源装备共享编辑数量");
         Snapshot(window, "T11-WPF-Single-default.png");
         var currencies = new[] { "SingleAlterationRadio", "SingleChaosRadio", "SingleCustomRadio" }
             .Select(name => Find<RadioButton>(page, name)).ToArray();
@@ -513,8 +523,9 @@ internal static class AppearanceChecks
         var presets = Find<ComboBox>(page, "PresetCombo");
         PromptChecks.WithResponse(() => presets.SelectedItem = "appearance-check-limit", MessageBoxResult.Yes);
         page.CollectRulesFromUi();
-        Require(craft.Rules.PrimaryHitCount == 1 && craft.Rules.SecondaryHitCount == 0,
-                "单通货载入旧3+3预设后仍固定一命中");
+        Require(craft.Rules.RequiredPrimaryHits == 1 && craft.Rules.RequiredSecondaryHits == 0 &&
+                craft.Rules.PrimaryHitCount == 3 && craft.Rules.SecondaryHitCount == 3,
+                "单通货载入旧3+3预设保留共享数量，判定仍固定一命中");
         var previousTarget = host.Foreground.TargetProcess;
         host.Foreground.TargetProcess = "isolated-test.exe";
         try
@@ -609,6 +620,7 @@ internal static class AppearanceChecks
             ("Mode2Radio", ["Mode2AltAug", "Mode2ScourAlch"]),
             ("Mode3Radio", ["ExaltCheck"]),
             ("Mode4Radio", []),
+            ("Mode5Radio", ["MapAlchRadio", "MapChaosRadio", "MapExaltCheck"]),
         };
         var selected = options.Select(entry => Find<RadioButton>(page, entry.Mode)).Single(mode => mode.IsChecked == true);
         var originalSize = new Size(window.Width, window.Height);
@@ -626,7 +638,7 @@ internal static class AppearanceChecks
                     window.UpdateLayout();
                     Require(Bounds(delay, window) == delayBounds && delay.IsVisible &&
                             delayBounds.Top >= Bounds(scroll, window).Bottom && delayBounds.Bottom <= Bounds(panel, window).Bottom,
-                            "四种模式均应把延迟固定在工作模式栏的滚动区下方");
+                            "五种模式均应把延迟固定在工作模式栏的滚动区下方");
                     foreach (var name in switches)
                     {
                         var button = Find<ToggleButton>(page, name);
@@ -816,6 +828,31 @@ internal static class AppearanceChecks
         }
     }
 
+    private static void CheckKeyLoopInputMethod(FrameworkElement page, KeyLoopTool tool, ToolHost host)
+    {
+        var slot = (Grid)((Border)Find<StackPanel>(page, "SlotPanel").Children[0]).Child;
+        var key = slot.Children.OfType<Button>().First();
+        var wasEnabled = InputMethod.GetIsInputMethodEnabled(key);
+        var registrations = 0;
+        host.Hotkeys.RegistrationOverride = _ => { registrations++; return []; };
+        try
+        {
+            key.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Require(tool.HotkeysPausedForCapture && !InputMethod.GetIsInputMethodEnabled(key),
+                "按键循环录制应和药剂槽一样暂停热键和输入法");
+            key.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(key)!,
+                Environment.TickCount, Key.Escape) { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+            Require(registrations == 1 && !tool.HotkeysPausedForCapture &&
+                    InputMethod.GetIsInputMethodEnabled(key) == wasEnabled,
+                "Esc 应同时恢复热键和原输入法状态");
+        }
+        finally
+        {
+            tool.EndSlotCapture(notify: false);
+            host.Hotkeys.RegistrationOverride = null;
+        }
+    }
+
     private static void CheckHeaderHint(FrameworkElement page, Window window)
     {
         var header = Find<Grid>(page, "PageHeader");
@@ -893,7 +930,7 @@ internal static class AppearanceChecks
         Dispatcher.PushFrame(frame);
     }
 
-    private static void Snapshot(Window window, string name)
+    internal static void Snapshot(Window window, string name)
     {
         var directory = Environment.GetEnvironmentVariable("SHIKE_UI_PREVIEW_DIR");
         if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory)) return;

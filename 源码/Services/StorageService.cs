@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Windows;
+using ShiKe.Tools.Craft;
 
 namespace ShiKe.Services;
 
@@ -16,7 +17,7 @@ public sealed class StorageService
     private readonly object _settingsGate = new();
     private readonly HashSet<string> _toolSections = new(StringComparer.Ordinal)
     {
-        "craft", "clicker", "keyloop", "hideout", "host",
+        "craft", "clicker", "keyloop", "potion", "hideout", "host",
     };
 
     public string DataDir { get; }
@@ -30,6 +31,7 @@ public sealed class StorageService
     private string PresetsDir => Path.Combine(DataDir, "presets");
 
     private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
+    private static readonly JsonDocumentOptions DocumentOptions = new() { AllowDuplicateProperties = false };
 
     public StorageService(string? dataDir = null)
     {
@@ -113,7 +115,7 @@ public sealed class StorageService
     {
         try
         {
-            var root = JsonNode.Parse(File.ReadAllText(path)) as JsonObject
+            var root = JsonNode.Parse(File.ReadAllText(path), documentOptions: DocumentOptions) as JsonObject
                 ?? throw new InvalidDataException("JSON 顶层必须是对象，不能是数组、空值或其他类型");
             validate?.Invoke(root);
             return root;
@@ -196,6 +198,32 @@ public sealed class StorageService
             ValidateStringFields(keyLoop, "hotkey");
             ValidateSlots(keyLoop, "slots");
         }
+        if (root["potion"] is JsonObject potion)
+        {
+            ValidateBoolFields(potion, "enabled");
+            ValidateStringFields(potion, "hotkey");
+            ValidatePotionSlots(potion);
+        }
+    }
+
+    private static void ValidatePotionSlots(JsonObject potion)
+    {
+        if (!potion.TryGetPropertyValue("slots", out var value)) return;
+        if (value is not JsonArray slots) throw new InvalidDataException("potion.slots 必须是药剂槽位数组");
+        for (var index = 0; index < slots.Count; index++)
+        {
+            // 本地旧版按布尔值保存启用状态，键位使用该槽位的默认值。
+            if (slots[index] is JsonValue legacy && legacy.TryGetValue<bool>(out _)) continue;
+            var path = $"potion.slots[{index}]";
+            if (slots[index] is not JsonObject slot)
+                throw new InvalidDataException($"{path} 必须是药剂槽位对象或旧版布尔值");
+            if (slot.TryGetPropertyValue("enabled", out var enabled) &&
+                (enabled is not JsonValue enabledValue || !enabledValue.TryGetValue<bool>(out _)))
+                throw new InvalidDataException($"{path}.enabled 必须是布尔值");
+            if (slot.TryGetPropertyValue("key", out var key) &&
+                (key is not JsonValue keyValue || !keyValue.TryGetValue<string>(out _)))
+                throw new InvalidDataException($"{path}.key 必须是字符串");
+        }
     }
 
     private static void ValidateSlots(JsonObject root, string propertyName)
@@ -249,18 +277,15 @@ public sealed class StorageService
     private static void ValidateRules(JsonObject root)
     {
         ValidateIntFields(root, "primary_hit_count", "secondary_hit_count");
-        foreach (var key in new[] { "primary_hit_count", "secondary_hit_count" })
-            if (root[key] is JsonValue hits && hits.TryGetValue<int>(out var count) && count < 0)
-                throw new InvalidDataException($"“{key}”不能为负数");
         if (root.TryGetPropertyValue("single_currency", out var currency) &&
             (currency is not JsonValue cv || !cv.TryGetValue<string>(out _)))
             throw new InvalidDataException("single_currency 必须是通货名称字符串");
         if (root.TryGetPropertyValue("mode", out var mode) &&
             (mode is not JsonValue mv ||
-             !(mv.TryGetValue<int>(out var modeNumber) && modeNumber is >= 1 and <= 4 ||
+             !(mv.TryGetValue<int>(out var modeNumber) && modeNumber is >= 1 and <= 5 ||
                mv.TryGetValue<string>(out var modeName) &&
-               modeName is "single" or "alt_aug" or "alt_aug_regal" or "harvest")))
-            throw new InvalidDataException("mode 必须是 1～4，或 single / alt_aug / alt_aug_regal / harvest");
+               modeName is "single" or "alt_aug" or "alt_aug_regal" or "harvest" or "map")))
+            throw new InvalidDataException("mode 必须是 1～5，或 single / alt_aug / alt_aug_regal / harvest / map");
         foreach (var key in new[] { "primary_affixes", "secondary_affixes", "exclude_affixes" })
         {
             if (!root.ContainsKey(key)) continue;
@@ -273,6 +298,8 @@ public sealed class StorageService
                 throw new InvalidDataException($"“{key}”中的词缀必须是字符串或含 text 字符串的对象");
             }
         }
+        // 仅读取结构，不运行启动语义校验。地图空组、未完成边界及旧装备分组均可作为草稿存取。
+        _ = CraftPreset.FromJson(root);
     }
 
     private static Point ReadCoordinate(string key, JsonNode? value)

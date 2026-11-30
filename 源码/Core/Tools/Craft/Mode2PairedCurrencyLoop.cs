@@ -2,10 +2,12 @@ namespace ShiKe.Tools.Craft;
 
 /// <summary>
 /// Mode2 的持续 Shift 会话：只在开始时选定常驻通货，配对操作由 Alt 临时切换。
-/// 每个使用回调必须先确认本次物品转换；复制失败直接停止，不额外补用通货。
+/// 各通货回调负责确认物品结果，失败时结束会话并释放 Shift。
 /// </summary>
 internal static class Mode2PairedCurrencyLoop
 {
+    internal const string UnsupportedScourAlchemyRarity = "重铸＋点金仅适用于普通、魔法及稀有物品。";
+
     public static Task<Mode2AlterationStep> RunAlterationAugmentationAsync(CraftRules rules,
         Func<CancellationToken, Task> beginSession, Func<CancellationToken, Task> releaseShift,
         Func<CancellationToken, Task<Mode2AlterationStep>> alteration,
@@ -17,7 +19,7 @@ internal static class Mode2PairedCurrencyLoop
             while (true)
             {
                 var outcome = await Mode2AlterationLoop.RunAsync(rules, alteration, continueAlteration, workToken);
-                if (outcome.Decision == Mode2AlterationDecision.Complete) return outcome.Step;
+                if (outcome.Decision == FlowRoute.Complete) return outcome.Step;
 
                 workToken.ThrowIfCancellationRequested();
                 var augmented = await augmentation(workToken);
@@ -27,22 +29,27 @@ internal static class Mode2PairedCurrencyLoop
             }
         }, token);
 
-    public static Task<Mode2AlterationStep> RunScouringAlchemyAsync(CraftRules rules, ItemRarity initialRarity,
+    /// <summary>一次点金/重铸的结果：物品快照与调用方给出的达标判定。</summary>
+    internal sealed record ScourAlchemyRoll(CraftItemSnapshot Item, bool GoalReached);
+
+    public static Task<CraftItemSnapshot> RunScouringAlchemyAsync(ItemRarity initialRarity,
         Func<CancellationToken, Task> beginSession, Func<CancellationToken, Task> releaseShift,
         Func<CancellationToken, Task> scouring,
-        Func<CancellationToken, Task<Mode2AlterationStep>> alchemy,
+        Func<CancellationToken, Task<ScourAlchemyRoll>> alchemy,
         Action continueAfterAlchemy, CancellationToken token)
     {
-        if (initialRarity is not (ItemRarity.Normal or ItemRarity.Magic or ItemRarity.Rare))
-            throw new InvalidOperationException("重铸+点金无法处理当前物品稀有度，未执行通货操作");
+        var initialRoute = FlowPolicies.RarityPrep(initialRarity, ItemRarity.Normal, canUsePrep: true,
+            next: FlowRoute.Next(Currency.Alchemy));
+        if (initialRoute == FlowRoute.Stop)
+            throw new CraftRunException(UnsupportedScourAlchemyRarity);
 
         return RunSessionAsync(beginSession, releaseShift, async workToken =>
         {
-            var needsScouring = initialRarity != ItemRarity.Normal;
+            var route = initialRoute;
             while (true)
             {
                 workToken.ThrowIfCancellationRequested();
-                if (needsScouring)
+                if (route == FlowRoute.Next(Currency.Scouring))
                 {
                     await scouring(workToken);
                     workToken.ThrowIfCancellationRequested();
@@ -50,16 +57,17 @@ internal static class Mode2PairedCurrencyLoop
 
                 var rolled = await alchemy(workToken);
                 workToken.ThrowIfCancellationRequested();
-                if (rolled.Result.MeetsFinalRules(rules)) return rolled;
-                needsScouring = true;
+                // 终检语义由调用方提供（装备用装备规则，地图用地图目标），循环只负责流程。
+                if (rolled.GoalReached) return rolled.Item;
                 continueAfterAlchemy();
+                route = FlowRoute.Next(Currency.Scouring);
             }
         }, token);
     }
 
-    private static async Task<Mode2AlterationStep> RunSessionAsync(
+    private static async Task<T> RunSessionAsync<T>(
         Func<CancellationToken, Task> beginSession, Func<CancellationToken, Task> releaseShift,
-        Func<CancellationToken, Task<Mode2AlterationStep>> body, CancellationToken token)
+        Func<CancellationToken, Task<T>> body, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         try

@@ -11,7 +11,7 @@ namespace ShiKe.Tools.Craft;
 /// - 匹配语料与真实词缀数量分离：装备名可匹配，但不计入前/后缀数量
 /// - 匹配：排除优先 → 主 → 次；同一实际候选在主/次词缀池之间也只能贡献一次；子串匹配，无数值范围（未实现功能）
 /// </summary>
-public static class AffixEngine
+public static partial class AffixEngine
 {
     /// <summary>
     /// 元数据字段（DEV_GUIDE §66-88 完整列表 + 品质）。只匹配字段名后的冒号，
@@ -62,11 +62,26 @@ public static class AffixEngine
     /// 解析物品文本为双视图：MatchLines 用于宽松匹配；ExplicitAffixes 用于真实词缀计数。
     /// 高级描述中的显式词缀头形如 { 前缀属性 ... } / { 後綴 ... } / { Prefix Modifier ... }，
     /// 以及带装饰符号的客户端变体 { ▲ 前缀词缀 ... } / { ▽ 后缀词缀 ... }（星团珠宝实测样本）。
+    /// 破碎词缀占用真实词缀位是解析层的固有事实，不提供调用方开关。
     /// </summary>
     public static ItemParseResult ParseItem(string clipboardText)
-        => ParseItem(clipboardText, includeFracturedAffixes: false);
+        => clipboardText.Split('\n').Any(line => MapClassLine.IsMatch(line.Trim()))
+            ? ParseMap(clipboardText)
+            : ParseEquipment(clipboardText);
 
-    internal static ItemParseResult ParseItem(string clipboardText, bool includeFracturedAffixes)
+    // 复制组合选择只检查属性头是否存在，完整解析留到比较物品文本之后。
+    internal static bool HasAffixHeaderLine(string clipboardText)
+    {
+        var text = clipboardText.AsSpan();
+        foreach (var line in text.Split('\n'))
+        {
+            if (text[line].TrimStart().StartsWith("{", StringComparison.Ordinal)) return true;
+        }
+        return false;
+    }
+
+    // 装备解析主体保持 2f363e2 原样；地图先选档，不能改变装备过滤或候选分配。
+    private static ItemParseResult ParseEquipment(string clipboardText)
     {
         var result = new ItemParseResult();
         var rawLines = clipboardText.Split('\n');
@@ -122,9 +137,10 @@ public static class AffixEngine
             var header = rawLines[i].Trim();
             if (!header.StartsWith('{')) continue;
             var fracturedChinese = ChineseFracturedHeader.IsMatch(header);
-            if (!fracturedChinese && !IsExplicitAffixHeader(header)) continue;
+            var recognized = fracturedChinese || IsExplicitAffixHeader(header);
+            result.RecordHeaderLine(recognized);
+            if (!recognized) continue;
             result.IsFractured |= fracturedChinese || EnglishFracturedHeader.IsMatch(header);
-            if (fracturedChinese && !includeFracturedAffixes) continue;
 
             var affix = new ParsedItemAffix { Header = header };
             explicitLineIndices.Add(i);
@@ -249,18 +265,33 @@ public static class AffixEngine
     public static AffixCheckResult CheckAffixes(List<string> affixLines, CraftRules rules)
         => CheckAffixes(
             affixLines.Select(line => new ItemMatchCandidate { DisplayText = line, SearchText = line }).ToList(),
-            rules);
+            rules.PrimaryAffixes, rules.SecondaryAffixes, rules.ExcludeAffixes);
 
     /// <summary>使用结构化解析结果检查规则；显式词缀头和描述作为一个不可重复消费的候选。</summary>
     public static AffixCheckResult CheckAffixes(ItemParseResult parsed, CraftRules rules)
-        => CheckAffixes(parsed.MatchCandidates, rules);
+        => CheckAffixes(parsed, rules.PrimaryAffixes, rules.SecondaryAffixes, rules.ExcludeAffixes);
 
-    private static AffixCheckResult CheckAffixes(List<ItemMatchCandidate> candidates, CraftRules rules)
+    /// <summary>每组独立调用原分配算法；主/次池仍共用一份不可重复消费的候选。</summary>
+    public static AffixCheckResult CheckAffixes(ItemParseResult parsed, GoalGroup group,
+        IReadOnlyList<AffixRule> excludeAffixes)
+        => CheckAffixes(parsed, group.PrimaryAffixes, group.SecondaryAffixes, excludeAffixes);
+
+    public static AffixCheckResult CheckAffixes(ItemParseResult parsed, IReadOnlyList<AffixRule> primaryAffixes,
+        IReadOnlyList<AffixRule> secondaryAffixes, IReadOnlyList<AffixRule> excludeAffixes)
+    {
+        var result = CheckAffixes(parsed.MatchCandidates, primaryAffixes, secondaryAffixes, excludeAffixes);
+        result.ParsedItem = parsed;
+        return result;
+    }
+
+    private static AffixCheckResult CheckAffixes(List<ItemMatchCandidate> candidates,
+        IReadOnlyList<AffixRule> primaryAffixes, IReadOnlyList<AffixRule> secondaryAffixes,
+        IReadOnlyList<AffixRule> excludeAffixes)
     {
         var result = new AffixCheckResult();
 
         // 1. 排除优先
-        foreach (var rule in rules.ExcludeAffixes)
+        foreach (var rule in excludeAffixes)
         {
             foreach (var candidate in candidates)
             {
@@ -276,7 +307,7 @@ public static class AffixEngine
 
         // 存在显式对应的规则只连接显式块，不允许再用魔法名称制造重复命中；
         // 没有显式对应才使用原来的装备名/基础类型后备。
-        var allRules = rules.PrimaryAffixes.Concat(rules.SecondaryAffixes).ToArray();
+        var allRules = primaryAffixes.Concat(secondaryAffixes).ToArray();
         var matches = new List<int>[allRules.Length];
         for (var ruleIndex = 0; ruleIndex < allRules.Length; ruleIndex++)
         {
@@ -315,7 +346,7 @@ public static class AffixEngine
         {
             var candidateIndex = ruleCandidates[ruleIndex];
             if (candidateIndex < 0) continue;
-            if (ruleIndex < rules.PrimaryAffixes.Count)
+            if (ruleIndex < primaryAffixes.Count)
             {
                 result.PrimaryHits++;
                 result.MatchedPrimary.Add(candidates[candidateIndex].DisplayText);

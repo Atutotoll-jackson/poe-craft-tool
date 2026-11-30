@@ -1,6 +1,8 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
+using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using ShiKe.Host;
 using ShiKe.Services;
@@ -35,6 +37,9 @@ public partial class CraftPage : UserControl
     private readonly List<AffixTagUi> _primaryTags = [];
     private readonly List<AffixTagUi> _secondaryTags = [];
     private readonly List<AffixTagUi> _excludeTags = [];
+    private int _selectedGoalGroup;
+    private readonly List<PropertyRequirement> _propertyTags = [];
+    private bool _mapUiReady;
     private bool _refreshingPresets;
 
     private string _selectedCurrency = Currency.Alteration;
@@ -58,6 +63,8 @@ public partial class CraftPage : UserControl
         // 在模板首次应用前设置开关，Loaded 仍负责较重的卡片/规则初始化。
         RefreshEnabledPresentation();
         ExaltCheck.IsChecked = tool.UseExalt;
+        MapExaltCheck.IsChecked = tool.Rules.Map.UseExalt;
+        DataObject.AddPastingHandler(MapPropertyMin, MapProperty_Pasting);
         RefreshHotkeyHints(tool.HotkeyStart, tool.HotkeyStop, host.CoordinateHotkey);
 
         Loaded += (_, _) => OnLoaded();
@@ -220,6 +227,7 @@ public partial class CraftPage : UserControl
     private void ApplyModeVisibility()
     {
         var harvest = CurrentMode == CraftMode.Harvest;
+        var map = CurrentMode == CraftMode.Map;
         var visible = Currency.ModeCurrencies.TryGetValue(CurrentMode, out var keys) ? keys : [];
         foreach (var (key, card) in _cards)
         {
@@ -229,6 +237,20 @@ public partial class CraftPage : UserControl
         Mode2Frame.Visibility = CurrentMode == CraftMode.AltAug ? Visibility.Visible : Visibility.Collapsed;
         Mode3Frame.Visibility = CurrentMode == CraftMode.AltAugRegal ? Visibility.Visible : Visibility.Collapsed;
         SingleCurrencyFrame.Visibility = CurrentMode == CraftMode.Single ? Visibility.Visible : Visibility.Collapsed;
+        Mode5Frame.Visibility = map ? Visibility.Visible : Visibility.Collapsed;
+        GoalGroupTabs.Visibility = map ? Visibility.Visible : Visibility.Collapsed;
+        GoalGroupHint.Visibility = map ? Visibility.Visible : Visibility.Collapsed;
+        GoalGroupButtons.Visibility = map ? Visibility.Visible : Visibility.Collapsed;
+        MapPropertySection.Visibility = map ? Visibility.Visible : Visibility.Collapsed;
+        // 地图模式复用同一套池控件，但只保留一个词缀池，并把它放进目标组容器。
+        PrimaryPoolTitle.Text = map ? "词缀" : "主词缀池";
+        var single = CurrentMode == CraftMode.Single;
+        SecondaryPoolSection.Visibility = single || map ? Visibility.Collapsed : Visibility.Visible;
+        GoalGroupCard.BorderThickness = map ? new Thickness(1) : new Thickness(0);
+        GoalGroupCard.BorderBrush = map ? (Brush)FindResource("AccentBrush") : null;
+        GoalGroupCard.Background = map ? new SolidColorBrush(Color.FromArgb(12, 57, 127, 162)) : null;
+        GoalGroupCard.Padding = map ? new Thickness(8) : new Thickness(0);
+        SharedExcludeHint.Visibility = map ? Visibility.Visible : Visibility.Collapsed;
         // 庄园工艺的物品在工艺台界面内，与背包里的装备位置不是同一处，
         // 因此切到该模式时整块「装备坐标」隐藏，改用独立的「工艺区域」。
         ItemCoordSection.Visibility = harvest ? Visibility.Collapsed : Visibility.Visible;
@@ -252,7 +274,7 @@ public partial class CraftPage : UserControl
         {
             // 2026-11-13 决策：页脚不再常驻运行状态，只在异常时显示；这句是页面专属异常，保留。
             // 页脚本身保持可见（固定高度，保证四个页面内容区等高），靠文本是否为空控制显隐。
-            CraftExceptionText.Text = "坐标录制热键未绑定，请先在设置中绑定";
+            CraftExceptionText.Text = "请先在设置中绑定坐标录制热键。";
             return;
         }
         // 热键可用：清掉上一次的异常提示，页脚回到完全空白（空 TextBlock 不占宽度）。
@@ -515,14 +537,13 @@ public partial class CraftPage : UserControl
         SingleHitHint.Visibility = single ? Visibility.Visible : Visibility.Collapsed;
         PrimaryHitControls.Visibility = single ? Visibility.Collapsed : Visibility.Visible;
         SecondaryHitControls.Visibility = single ? Visibility.Collapsed : Visibility.Visible;
-        SecondaryPoolSection.Visibility = single ? Visibility.Collapsed : Visibility.Visible;
+        SecondaryPoolSection.Visibility = single || CurrentMode == CraftMode.Map ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private int CurrentPrimaryHit
     {
         get
         {
-            if (CurrentMode == CraftMode.Single) return 1;
             foreach (var r in new[] { PrimaryHit0, PrimaryHit1, PrimaryHit2, PrimaryHit3 })
                 if (r.IsChecked == true) return int.Parse((string)r.Tag);
             return 0;
@@ -533,7 +554,6 @@ public partial class CraftPage : UserControl
     {
         get
         {
-            if (CurrentMode == CraftMode.Single) return 0;
             foreach (var r in new[] { SecondaryHit0, SecondaryHit1, SecondaryHit2, SecondaryHit3 })
                 if (r.IsChecked == true) return int.Parse((string)r.Tag);
             return 0;
@@ -545,7 +565,10 @@ public partial class CraftPage : UserControl
     private void Mode_Checked(object sender, RoutedEventArgs e)
     {
         if (!IsLoaded || _loadingState) return;
+        // Checked 触发时单选框已是新模式，Rules.Mode 仍是旧模式；先按旧模式提交当前编辑器。
+        UpdateRulesFromUi();
         _tool.Rules.Mode = CurrentModeFromRadio();
+        LoadModeEditor();
         ApplyModeVisibility();
         RefreshHitCountPresentation();
         _dirty = true;
@@ -554,7 +577,7 @@ public partial class CraftPage : UserControl
 
     private void Mode2Option_Changed(object sender, RoutedEventArgs e)
     {
-        if (!IsLoaded || _loadingState) return;
+        if (!IsLoaded || _loadingState || CurrentMode == CraftMode.Map) return;
         _tool.Mode2ScourAlch = Mode2ScourAlch.IsChecked == true;
         _dirty = true;
         SynchronizeEditedRules();
@@ -562,8 +585,21 @@ public partial class CraftPage : UserControl
 
     private void ExaltCheck_Changed(object sender, RoutedEventArgs e)
     {
-        if (!IsLoaded || _loadingState) return;
-        _tool.UseExalt = ExaltCheck.IsChecked == true;
+        if (!IsLoaded || _loadingState || CurrentMode == CraftMode.Map) return;
+        _dirty = true;
+        SynchronizeEditedRules();
+    }
+
+    private void MapStrategy_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded || _loadingState || !_mapUiReady || CurrentMode != CraftMode.Map) return;
+        _dirty = true;
+        SynchronizeEditedRules();
+    }
+
+    private void MapExalt_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded || _loadingState || !_mapUiReady || CurrentMode != CraftMode.Map) return;
         _dirty = true;
         SynchronizeEditedRules();
     }
@@ -573,7 +609,200 @@ public partial class CraftPage : UserControl
         if (Mode1Radio.IsChecked == true) return CraftMode.Single;
         if (Mode2Radio.IsChecked == true) return CraftMode.AltAug;
         if (Mode4Radio.IsChecked == true) return CraftMode.Harvest;
+        if (Mode5Radio.IsChecked == true) return CraftMode.Map;
         return CraftMode.AltAugRegal;
+    }
+
+    // ── 地图目标组：共用主/次编辑器，排除池始终独立 ──
+
+    private void RefreshGoalGroupTabs()
+    {
+        GoalGroupTabs.Children.Clear();
+        for (var index = 0; index < _tool.Rules.Map.Groups.Count; index++)
+        {
+            var groupIndex = index;
+            var tab = new Button
+            {
+                Content = $"组{index + 1}", Style = (Style)FindResource("CardButton"),
+                Margin = new Thickness(0, 2, 4, 2),
+            };
+            if (index == _selectedGoalGroup)
+            {
+                tab.Background = (Brush)FindResource("AccentSoft");
+                tab.BorderBrush = (Brush)FindResource("AccentBrush");
+                tab.Foreground = (Brush)FindResource("AccentBrush");
+            }
+            tab.Click += (_, _) =>
+            {
+                SaveSelectedGoalGroup();
+                LoadGoalGroup(groupIndex);
+                RefreshGoalGroupTabs();
+            };
+            GoalGroupTabs.Children.Add(tab);
+        }
+        RemoveGoalGroupButton.IsEnabled = _tool.Rules.Map.Groups.Count > 1;
+    }
+
+    private void LoadGoalGroup(int index)
+    {
+        var wasLoading = _loadingState;
+        _loadingState = true;
+        try
+        {
+            _selectedGoalGroup = index;
+            var group = _tool.Rules.Map.Groups[index];
+            _primaryTags.Clear();
+            PrimaryTags.Children.Clear();
+            _secondaryTags.Clear();
+            SecondaryTags.Children.Clear();
+            PrimaryInput.Clear();
+            SecondaryInput.Clear();
+            foreach (var rule in group.PrimaryAffixes) AddAffixTag("primary", rule.Text);
+            // 地图组只有一个词缀池；隐藏的次池既不编辑也不参与判定。
+            if (CurrentMode != CraftMode.Map)
+                foreach (var rule in group.SecondaryAffixes) AddAffixTag("secondary", rule.Text);
+            ApplyHitCounts(group.RequiredPrimaryHits, CurrentMode == CraftMode.Map ? 0 : group.RequiredSecondaryHits);
+            _propertyTags.Clear();
+            _propertyTags.AddRange(group.Properties.Select(property => new PropertyRequirement
+                { Key = property.Key, Min = property.Min, Max = property.Max }));
+            RefreshMapPropertyTags();
+            MapPropertyMin.Clear();
+            _mapUiReady = true;
+        }
+        finally { _loadingState = wasLoading; }
+    }
+
+    private void SaveSelectedGoalGroup()
+    {
+        if (!_mapUiReady || CurrentMode != CraftMode.Map) return;
+        if (_tool.Rules.Map.Groups.Count == 0)
+        {
+            if (_primaryTags.Count == 0 && _secondaryTags.Count == 0 && _propertyTags.Count == 0 &&
+                CurrentPrimaryHit == 0 && CurrentSecondaryHit == 0) return;
+            _tool.Rules.Map.Groups.Add(new GoalGroup());
+            _selectedGoalGroup = 0;
+            RefreshGoalGroupTabs();
+        }
+        var group = _tool.Rules.Map.Groups[_selectedGoalGroup];
+        group.PrimaryAffixes.Clear();
+        group.PrimaryAffixes.AddRange(_primaryTags.Select(tag => new AffixRule { Text = tag.Text }));
+        group.SecondaryAffixes.Clear();
+        if (CurrentMode != CraftMode.Map)
+            group.SecondaryAffixes.AddRange(_secondaryTags.Select(tag => new AffixRule { Text = tag.Text }));
+        group.RequiredPrimaryHits = CurrentPrimaryHit;
+        group.RequiredSecondaryHits = CurrentMode == CraftMode.Map ? 0 : CurrentSecondaryHit;
+        group.Properties.Clear();
+        group.Properties.AddRange(_propertyTags.Select(property => new PropertyRequirement
+            { Key = property.Key, Min = property.Min, Max = property.Max }));
+    }
+
+    private void AddGoalGroupButton_Click(object sender, RoutedEventArgs e) => AddGoalGroup();
+    private void RemoveGoalGroupButton_Click(object sender, RoutedEventArgs e) => RemoveGoalGroup();
+
+    private void AddGoalGroup()
+    {
+        if (!_mapUiReady || CurrentMode != CraftMode.Map) return;
+        SaveSelectedGoalGroup();
+        _tool.Rules.Map.Groups.Add(new GoalGroup());
+        LoadGoalGroup(_tool.Rules.Map.Groups.Count - 1);
+        RefreshGoalGroupTabs();
+        _dirty = true;
+        SynchronizeEditedRules();
+    }
+
+    private void RemoveGoalGroup()
+    {
+        if (!_mapUiReady || CurrentMode != CraftMode.Map || _tool.Rules.Map.Groups.Count <= 1) return;
+        SaveSelectedGoalGroup();
+        _tool.Rules.Map.Groups.RemoveAt(_selectedGoalGroup);
+        LoadGoalGroup(Math.Min(_selectedGoalGroup, _tool.Rules.Map.Groups.Count - 1));
+        RefreshGoalGroupTabs();
+        _dirty = true;
+        SynchronizeEditedRules();
+    }
+
+    private void AddMapPropertyButton_Click(object sender, RoutedEventArgs e) => AddMapProperty();
+
+    private void AddMapProperty()
+    {
+        if (!_mapUiReady) return;
+        if (MapPropertyKey.SelectedItem is not ComboBoxItem { Tag: string key } ||
+            !PropertyRequirement.KnownKeys.Contains(key))
+        {
+            CraftExceptionText.Text = "请选择有效的地图属性。";
+            return;
+        }
+        if (!TryReadMapNumber(MapPropertyMin.Text, out var min))
+        {
+            CraftExceptionText.Text = "地图属性只能填写数字。";
+            return;
+        }
+        if (min is null)
+        {
+            CraftExceptionText.Text = "请填写最低值。";
+            return;
+        }
+        // 地图属性只比较最低值；模型仍保留 Max 以兼容旧预设。
+        _propertyTags.Add(new PropertyRequirement { Key = key, Min = min.Value, Max = null });
+        RefreshMapPropertyTags();
+        MapPropertyMin.Clear();
+        CraftExceptionText.Text = string.Empty;
+        _dirty = true;
+        SynchronizeEditedRules();
+    }
+
+    private static bool TryReadMapNumber(string text, out decimal? number)
+    {
+        number = null;
+        if (string.IsNullOrWhiteSpace(text)) return true;
+        if (!decimal.TryParse(text.Trim(), NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
+                CultureInfo.InvariantCulture, out var value)) return false;
+        number = value;
+        return true;
+    }
+
+    private void MapProperty_PreviewTextInput(object sender, TextCompositionEventArgs e)
+    {
+        e.Handled = !e.Text.All(character => character is >= '0' and <= '9' or '.' or '-' or '+');
+        if (e.Handled) CraftExceptionText.Text = "地图属性只能填写数字。";
+    }
+
+    private void MapProperty_Pasting(object sender, DataObjectPastingEventArgs e)
+    {
+        var box = (TextBox)sender;
+        if (e.DataObject.GetData(DataFormats.UnicodeText) is string text &&
+            TryReadMapNumber(box.Text.Remove(box.SelectionStart, box.SelectionLength).Insert(box.SelectionStart, text), out _))
+            return;
+        e.CancelCommand();
+        CraftExceptionText.Text = "地图属性只能填写数字。";
+    }
+
+    private void RefreshMapPropertyTags()
+    {
+        MapPropertyTags.Children.Clear();
+        foreach (var property in _propertyTags)
+        {
+            var label = MapPropertyKey.Items.Cast<ComboBoxItem>().Single(item => (string)item.Tag == property.Key).Content;
+            var min = property.Min.ToString("G29", CultureInfo.InvariantCulture);
+            var max = property.Max?.ToString("G29", CultureInfo.InvariantCulture);
+            var range = property.Min == decimal.MinValue ? max is null ? "不限" : $"≤ {max}"
+                : max is null ? $"≥ {min}" : $"{min}～{max}";
+            var chip = new Button
+            {
+                Content = $"{label} {range}", Style = (Style)FindResource("CardButton"),
+                Margin = new Thickness(0, 2, 4, 2), ToolTip = "点击删除条件",
+            };
+            chip.Click += (_, _) => RemoveMapProperty(property);
+            MapPropertyTags.Children.Add(chip);
+        }
+    }
+
+    private void RemoveMapProperty(PropertyRequirement property)
+    {
+        if (!_mapUiReady || !_propertyTags.Remove(property)) return;
+        RefreshMapPropertyTags();
+        _dirty = true;
+        SynchronizeEditedRules();
     }
 
     // ── 预设 ──
@@ -644,19 +873,8 @@ public partial class CraftPage : UserControl
 
     private void ApplyPreset(CraftPreset data)
     {
-        _loadingState = true;
-        try
-        {
-            ClearPool(_primaryTags, PrimaryTags);
-            ClearPool(_secondaryTags, SecondaryTags);
-            ClearPool(_excludeTags, ExcludeTags);
-
-            foreach (var text in data.PrimaryAffixes) AddAffixTag("primary", text);
-            foreach (var text in data.SecondaryAffixes) AddAffixTag("secondary", text);
-            ApplyHitCounts(data.PrimaryHitCount, data.SecondaryHitCount);
-            foreach (var text in data.ExcludeAffixes) AddAffixTag("exclude", text);
-        }
-        finally { _loadingState = false; }
+        data.ApplyTo(_tool.Rules, CurrentMode);
+        LoadModeEditor();
         RefreshHitCountPresentation();
         SynchronizeEditedRules();
     }
@@ -759,18 +977,28 @@ public partial class CraftPage : UserControl
     /// <summary>收集 UI → Rules（对齐 Python update_rules）。</summary>
     private void UpdateRulesFromUi()
     {
-        _tool.Rules.Mode = CurrentModeFromRadio();
-        _tool.Rules.SingleCurrency = _selectedCurrency;
-        _tool.Rules.PrimaryHitCount = CurrentPrimaryHit;
-        _tool.Rules.SecondaryHitCount = CurrentSecondaryHit;
-        _tool.Rules.PrimaryAffixes.Clear();
-        _tool.Rules.PrimaryAffixes.AddRange(_primaryTags.Select(t => new AffixRule { Text = t.Text }));
-        _tool.Rules.SecondaryAffixes.Clear();
-        _tool.Rules.SecondaryAffixes.AddRange(_secondaryTags.Select(t => new AffixRule { Text = t.Text }));
-        _tool.Rules.ExcludeAffixes.Clear();
-        _tool.Rules.ExcludeAffixes.AddRange(_excludeTags.Select(t => new AffixRule { Text = t.Text }));
-        _tool.Mode2ScourAlch = Mode2ScourAlch.IsChecked == true;
-        _tool.UseExalt = ExaltCheck.IsChecked == true;
+        if (CurrentMode == CraftMode.Map)
+        {
+            SaveSelectedGoalGroup();
+            _tool.Rules.Map.Strategy = MapAlchRadio.IsChecked == true ? MapStrategy.AlchScourExalt : MapStrategy.ChaosExalt;
+            _tool.Rules.Map.UseExalt = MapExaltCheck.IsChecked == true;
+            _tool.Rules.Map.ExcludeAffixes.Clear();
+            _tool.Rules.Map.ExcludeAffixes.AddRange(_excludeTags.Select(t => new AffixRule { Text = t.Text }));
+        }
+        else
+        {
+            _tool.Rules.SingleCurrency = _selectedCurrency;
+            _tool.Rules.PrimaryHitCount = CurrentPrimaryHit;
+            _tool.Rules.SecondaryHitCount = CurrentSecondaryHit;
+            _tool.Rules.PrimaryAffixes.Clear();
+            _tool.Rules.PrimaryAffixes.AddRange(_primaryTags.Select(t => new AffixRule { Text = t.Text }));
+            _tool.Rules.SecondaryAffixes.Clear();
+            _tool.Rules.SecondaryAffixes.AddRange(_secondaryTags.Select(t => new AffixRule { Text = t.Text }));
+            _tool.UseExalt = ExaltCheck.IsChecked == true;
+            _tool.Rules.ExcludeAffixes.Clear();
+            _tool.Rules.ExcludeAffixes.AddRange(_excludeTags.Select(t => new AffixRule { Text = t.Text }));
+            _tool.Mode2ScourAlch = Mode2ScourAlch.IsChecked == true;
+        }
     }
 
     // ── 引擎事件（后台线程 → Dispatcher）──
@@ -813,6 +1041,7 @@ public partial class CraftPage : UserControl
                 case CraftMode.Single: Mode1Radio.IsChecked = true; break;
                 case CraftMode.AltAug: Mode2Radio.IsChecked = true; break;
                 case CraftMode.Harvest: Mode4Radio.IsChecked = true; break;
+                case CraftMode.Map: Mode5Radio.IsChecked = true; break;
                 default: Mode3Radio.IsChecked = true; break;
             }
             var currencyOption = _tool.Rules.SingleCurrency switch
@@ -825,14 +1054,59 @@ public partial class CraftPage : UserControl
             currencyOption.IsChecked = true;
             ApplyModeVisibility();
 
-            ApplyHitCounts(_tool.Rules.PrimaryHitCount, _tool.Rules.SecondaryHitCount);
-            foreach (var r in _tool.Rules.PrimaryAffixes) AddAffixTag("primary", r.Text);
-            foreach (var r in _tool.Rules.SecondaryAffixes) AddAffixTag("secondary", r.Text);
-            foreach (var r in _tool.Rules.ExcludeAffixes) AddAffixTag("exclude", r.Text);
+            LoadModeEditor();
         }
         finally { _loadingState = false; }
         RefreshHitCountPresentation();
         _dirty = false;
+    }
+
+    private void LoadModeEditor()
+    {
+        var wasLoading = _loadingState;
+        _loadingState = true;
+        try
+        {
+            _primaryTags.Clear();
+            PrimaryTags.Children.Clear();
+            _secondaryTags.Clear();
+            SecondaryTags.Children.Clear();
+            _excludeTags.Clear();
+            ExcludeTags.Children.Clear();
+            PrimaryInput.Clear();
+            SecondaryInput.Clear();
+            ExcludeInput.Clear();
+            ExaltCheck.IsChecked = _tool.UseExalt;
+            MapExaltCheck.IsChecked = _tool.Rules.Map.UseExalt;
+            MapAlchRadio.IsChecked = _tool.Rules.Map.Strategy == MapStrategy.AlchScourExalt;
+            MapChaosRadio.IsChecked = _tool.Rules.Map.Strategy == MapStrategy.ChaosExalt;
+
+            _mapUiReady = CurrentMode == CraftMode.Map;
+            if (_mapUiReady)
+            {
+                if (_tool.Rules.Map.Groups.Count > 0) LoadGoalGroup(0);
+                else
+                {
+                    _selectedGoalGroup = -1;
+                    _propertyTags.Clear();
+                    RefreshMapPropertyTags();
+                    MapPropertyMin.Clear();
+                    ApplyHitCounts(0, 0);
+                }
+                RefreshGoalGroupTabs();
+            }
+            else
+            {
+                _propertyTags.Clear();
+                MapPropertyTags.Children.Clear();
+                ApplyHitCounts(_tool.Rules.PrimaryHitCount, _tool.Rules.SecondaryHitCount);
+                foreach (var rule in _tool.Rules.PrimaryAffixes) AddAffixTag("primary", rule.Text);
+                foreach (var rule in _tool.Rules.SecondaryAffixes) AddAffixTag("secondary", rule.Text);
+            }
+            var exclusions = _mapUiReady ? _tool.Rules.Map.ExcludeAffixes : _tool.Rules.ExcludeAffixes;
+            foreach (var rule in exclusions) AddAffixTag("exclude", rule.Text);
+        }
+        finally { _loadingState = wasLoading; }
     }
 }
 

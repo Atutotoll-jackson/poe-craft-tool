@@ -8,8 +8,8 @@ internal static class FormalReleaseChecks
     {
         var expected = new Dictionary<string, string>
         {
-            // 2026-11-17 用户确认：固定操作延迟的排版，模式选项采用左滑块、右文字。
-            ["Tools/Craft/CraftPage.xaml"] = "D0142CA86F85D9127F2BC12F1313145B5493CF38521A355B92D4AE7C96DCEA0F",
+            // 地图第三区域改为单池+组容器（属性仅最低值），装备模式布局保持。
+            ["Tools/Craft/CraftPage.xaml"] = "7403238D46FC52E5233CFB01866415C4695C1D743CB60FEDECA7B87EBA7221B6",
         };
         // 已确认的 XAML 布局和文字保持。架构重构允许 C# 实现变化：
         // 动态布局由 AppearanceChecks 的真实 WPF 检查保护，配置/运行由架构回归保护。
@@ -54,9 +54,15 @@ internal static class FormalReleaseChecks
 
         var scourCopy = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var alchemy = 0;
-        var scourTask = Mode2PairedCurrencyLoop.RunScouringAlchemyAsync(rules, ItemRarity.Rare,
+        var scourTask = Mode2PairedCurrencyLoop.RunScouringAlchemyAsync(ItemRarity.Rare,
             _ => Task.CompletedTask, _ => Task.CompletedTask, _ => scourCopy.Task,
-            _ => { alchemy++; return Task.FromResult(Step(1, 1, 2)); }, () => { }, CancellationToken.None);
+            _ =>
+            {
+                alchemy++;
+                var step = Step(1, 1, 2);
+                return Task.FromResult(new Mode2PairedCurrencyLoop.ScourAlchemyRoll(step.Item,
+                    step.Result.MeetsFinalRules(rules)));
+            }, () => { }, CancellationToken.None);
         Require(!scourTask.IsCompleted && alchemy == 0, "重铸未确认时不能使用点金");
         scourCopy.SetResult();
         scourTask.GetAwaiter().GetResult();

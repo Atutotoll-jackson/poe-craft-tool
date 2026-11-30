@@ -24,7 +24,6 @@ public sealed class PotionTool : ITool, IEnableableTool, IToolRuntime,
     private bool _running;
     private CancellationTokenSource? _runCts;
     private Task? _runTask;
-    private bool _hotkeysPausedForCapture;
 
     public string Id => "potion";
     public string Name => "一键吃药";
@@ -35,7 +34,6 @@ public sealed class PotionTool : ITool, IEnableableTool, IToolRuntime,
     public string Hotkey { get => _hotkey; set => _hotkey = value?.Trim() ?? string.Empty; }
 
     void IToolRuntime.RequestStop() => Stop();
-    bool IHotkeySlotConflictProvider.IsCapturingHotkeySlot => _hotkeysPausedForCapture;
     IReadOnlyList<(string Name, string Key)> IHotkeySlotConflictProvider.GetEnabledHotkeySlots()
         => GetSelectedSlots();
     void IEditableHotkeyProvider.RefreshSettingsPresentation() => _page?.RefreshSettingsPresentation();
@@ -95,7 +93,7 @@ public sealed class PotionTool : ITool, IEnableableTool, IToolRuntime,
             if (string.IsNullOrWhiteSpace(nextKey))
                 throw new InvalidOperationException($"请先设置药剂槽 {index + 1} 的按键。");
             if (KeyCode.Parse(nextKey) == 0 && !MouseButtonKey.TryParse(nextKey, out _))
-                throw new InvalidOperationException($"药剂槽 {index + 1} 的按键“{nextKey}”无法识别。");
+                throw new InvalidOperationException(HotkeyConflictRules.UnrecognizedKeyMessage($"药剂槽 {index + 1}", nextKey));
         }
         if (_enabledSlots[index] == nextEnabled && string.Equals(_slotKeys[index], nextKey, StringComparison.Ordinal)) return;
 
@@ -107,15 +105,10 @@ public sealed class PotionTool : ITool, IEnableableTool, IToolRuntime,
         {
             if (_host is { } host)
             {
-                if (host.RegisteredTools.OfType<IHotkeySlotConflictProvider>()
-                    .Any(provider => !ReferenceEquals(provider, this) && provider.IsCapturingHotkeySlot))
+                if (host.HotkeyCapture.IsActive && !host.HotkeyCapture.IsOwnedBy(this))
                     throw new InvalidOperationException("正在录制输入按键，请先完成或取消录制后再修改一键吃药设置。");
-                if (_enabled && nextEnabled)
-                {
-                    if ((ValidateSelectedSlotValues() ?? ValidateActiveSlotBindings(host)) is { } conflict)
-                        throw new InvalidOperationException(conflict);
-                }
-                else if ((nextEnabled || key is not null) && ValidateSlotKey(index, nextKey) is { } conflict)
+                if ((nextEnabled || key is not null) && HotkeyConflictRules.FindToolSlotConflict(host, this,
+                    [($"药剂槽 {index + 1}", nextKey)], GetSelectedSlots(index)) is { } conflict)
                     throw new InvalidOperationException(conflict);
             }
             SaveSettingsToStorage();
@@ -198,76 +191,21 @@ public sealed class PotionTool : ITool, IEnableableTool, IToolRuntime,
         _host.Storage.UpdateSettings(settings => settings[Id] = CreateSettingsNode());
     }
 
-    private (string Name, string Key)[] GetSelectedSlots()
+    private (string Name, string Key)[] GetSelectedSlots(int? exceptIndex = null)
         => Enumerable.Range(0, SlotCount)
-            .Where(index => _enabledSlots[index])
+            .Where(index => index != exceptIndex && _enabledSlots[index])
             .Select(index => ($"药剂槽 {index + 1}", _slotKeys[index]))
             .ToArray();
 
     internal string? TryBeginSlotCapture()
     {
         if (_host is null) return "一键吃药尚未初始化";
-        if (_hotkeysPausedForCapture) return null;
         if (IsRunning) return "一键吃药正在执行，请完成后再设置药剂按键";
-        if (_host.RegisteredTools.OfType<IHotkeySlotConflictProvider>()
-            .Any(provider => !ReferenceEquals(provider, this) && provider.IsCapturingHotkeySlot))
-            return "另一个输入槽位正在录制，请先完成或取消录制后重试";
-        if (ToolCapabilities.RunningToolsMessage(_host, "设置药剂按键", Id) is { } running)
-            return running;
-
-        _host.Hotkeys.UnregisterAll();
-        _hotkeysPausedForCapture = true;
-        Diag.Log("[一键吃药] 槽位录制开始：已临时暂停全局热键");
-        return null;
+        return _host.HotkeyCapture.TryBegin(this, "设置药剂按键");
     }
 
     internal IReadOnlyList<string> EndSlotCapture(bool notify = true)
-    {
-        if (_host is null || !_hotkeysPausedForCapture) return [];
-
-        List<string> issues;
-        try
-        {
-            issues = _host.Hotkeys.ReRegister(_host.BuildHotkeyRequests());
-            _hotkeysPausedForCapture = false;
-        }
-        catch (Exception error)
-        {
-            Diag.Log($"[一键吃药] 槽位录制结束但恢复热键抛出异常：{error.GetType().Name}: {error.Message}");
-            issues = [$"恢复热键时发生异常：{error.Message}"];
-        }
-
-        Diag.Log(issues.Count == 0
-            ? "[一键吃药] 槽位录制结束：已恢复全局热键"
-            : "[一键吃药] 槽位录制结束但恢复异常：" + string.Join(" | ", issues));
-        if (notify && issues.Count > 0)
-            _host.Notification.ShowError("槽位录制结束后恢复热键失败：\n" + string.Join("\n", issues));
-        return issues;
-    }
-
-    private string? ValidateSlotKey(int index, string key)
-    {
-        if (string.IsNullOrWhiteSpace(key) || _host is null) return null;
-        var slots = _host.RegisteredTools
-            .Where(tool => tool is not IEnableableTool enableable || enableable.IsEnabled)
-            .OfType<IHotkeySlotConflictProvider>()
-            .Where(provider => !ReferenceEquals(provider, this))
-            .SelectMany(provider => provider.GetEnabledHotkeySlots())
-            .ToList();
-        for (var slotIndex = 0; slotIndex < SlotCount; slotIndex++)
-        {
-            if (slotIndex != index && !_enabledSlots[slotIndex]) continue;
-            var slotKey = slotIndex == index ? key : _slotKeys[slotIndex];
-            if (!string.IsNullOrWhiteSpace(slotKey)) slots.Add(($"药剂槽 {slotIndex + 1}", slotKey));
-        }
-
-        IEnumerable<HotkeyRequest> requests = _host.BuildHotkeyRequests();
-        if (!_enabled) requests = requests.Concat(GetHotkeyRequests());
-        var hotkeys = requests
-            .Select(request => (request.DisplayName, request.Key, request.Mode))
-            .ToArray();
-        return HotkeyConflictRules.ValidateSlotKeyConflicts(hotkeys, slots).FirstOrDefault();
-    }
+        => _host?.HotkeyCapture.End(this, notify) ?? [];
 
     private string? ValidateSelectedSlotValues()
     {
@@ -277,23 +215,9 @@ public sealed class PotionTool : ITool, IEnableableTool, IToolRuntime,
             if (string.IsNullOrWhiteSpace(_slotKeys[index]))
                 return $"药剂槽 {index + 1} 已启用，但尚未设置按键";
             if (KeyCode.Parse(_slotKeys[index]) == 0 && !MouseButtonKey.TryParse(_slotKeys[index], out _))
-                return $"药剂槽 {index + 1} 的按键“{_slotKeys[index]}”无法识别";
+                return HotkeyConflictRules.UnrecognizedKeyMessage($"药剂槽 {index + 1}", _slotKeys[index]);
         }
         return null;
-    }
-
-    private string? ValidateActiveSlotBindings(ToolHost host)
-    {
-        var slots = host.RegisteredTools
-            .Where(tool => tool is not IEnableableTool enableable || enableable.IsEnabled)
-            .OfType<IHotkeySlotConflictProvider>()
-            .SelectMany(provider => provider.GetEnabledHotkeySlots())
-            .ToArray();
-        var hotkeys = host.BuildHotkeyRequests()
-            .Where(request => !string.IsNullOrWhiteSpace(request.Key))
-            .Select(request => (request.DisplayName, request.Key, request.Mode))
-            .ToArray();
-        return HotkeyConflictRules.ValidateSlotKeyConflicts(hotkeys, slots).FirstOrDefault();
     }
 
     private void StartSequence()
@@ -306,13 +230,13 @@ public sealed class PotionTool : ITool, IEnableableTool, IToolRuntime,
             host.Notification.ShowError(slotError);
             return;
         }
-        var keys = GetSelectedSlots().Select(slot => slot.Key).ToArray();
-        if (keys.Length == 0)
+        var slots = GetSelectedSlots();
+        if (slots.Length == 0)
         {
             host.Notification.Show("请先启用一个药剂槽");
             return;
         }
-        if (ValidateActiveSlotBindings(host) is { } conflict)
+        if (HotkeyConflictRules.FindToolSlotConflict(host, this, slots) is { } conflict)
         {
             Diag.Log($"[一键吃药] 启动被拒绝：{conflict}");
             host.Notification.ShowError(conflict);
@@ -335,7 +259,7 @@ public sealed class PotionTool : ITool, IEnableableTool, IToolRuntime,
         }
 
         _page?.RefreshEnabledPresentation();
-        _runTask = RunSequenceAsync(host, keys, runCts);
+        _runTask = RunSequenceAsync(host, slots.Select(slot => slot.Key).ToArray(), runCts);
     }
 
     private async Task RunSequenceAsync(ToolHost host, string[] keys, CancellationTokenSource runCts)

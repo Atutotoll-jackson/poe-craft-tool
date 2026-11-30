@@ -7,6 +7,13 @@ public enum CraftMode
     AltAug = 2,        // 改造+增幅
     AltAugRegal = 3,   // 改造+增幅+富豪
     Harvest = 4,       // 庄园工艺台：点工艺按钮随机转换，再复制物品判定
+    Map = 5,           // 洗地图
+}
+
+public enum MapStrategy
+{
+    AlchScourExalt, // 点金 → 未达标重铸+点金 → 达标崇高加满
+    ChaosExalt,     // 普通先点金 → 混沌循环 → 达标崇高加满
 }
 
 /// <summary>
@@ -65,6 +72,7 @@ public static class Currency
         [CraftMode.AltAug] = [Alteration, Augmentation, Alchemy, Scouring],
         [CraftMode.AltAugRegal] = [Alteration, Augmentation, Regal, Scouring, Transmutation, Exalted],
         [CraftMode.Harvest] = [],
+        [CraftMode.Map] = [Alchemy, Scouring, Chaos, Exalted],
     };
 
     public static string Label(string key) => Labels.TryGetValue(key, out var l) ? l : key;
@@ -136,59 +144,58 @@ public enum ItemRarity
 /// </summary>
 public sealed class ItemParseResult
 {
+    private int _headerLineCount;
+    private int _recognizedExplicitHeaderCount;
+
     public ItemRarity Rarity { get; set; }
     /// <summary>名称行（稀有度之后第一段的第一行）；通货即道具名，装备即装备名。</summary>
     public string ItemName { get; set; } = "";
+    public string ItemClass { get; set; } = "";
+    public IReadOnlyDictionary<string, decimal> Properties { get; set; } =
+        new System.Collections.ObjectModel.ReadOnlyDictionary<string, decimal>(new Dictionary<string, decimal>());
+    public int? Tier { get; set; }
+    public bool IsCorrupted { get; set; }
+    public bool IsUnidentified { get; set; }
+    /// <summary>null 表示不限制；空集合表示没有识别出可用通货。</summary>
+    public IReadOnlySet<string>? AllowedCurrencies { get; set; }
+    public int PrefixCount { get; set; }
+    public int SuffixCount { get; set; }
     public List<string> MatchLines { get; } = [];
     public List<ItemMatchCandidate> MatchCandidates { get; } = [];
     public List<ParsedItemAffix> ExplicitAffixes { get; } = [];
     public int ExplicitAffixCount => ExplicitAffixes.Count;
+    public int HeaderLineCount => _headerLineCount;
+    public int RecognizedExplicitHeaderCount => _recognizedExplicitHeaderCount;
     internal bool IsFractured { get; set; }
+
+    internal void RecordHeaderLine(bool recognized)
+    {
+        _headerLineCount++;
+        if (recognized) _recognizedExplicitHeaderCount++;
+    }
 
     /// <summary>可堆叠通货/道具的正文是效果列表与使用说明，不是词缀，只能按名称匹配。</summary>
     public bool IsCurrencyItem => Rarity == ItemRarity.Currency;
 }
 
-/// <summary>Mode2改造阶段下一步；两词缀失败继续当前改造阶段。</summary>
-public enum Mode2AlterationDecision
-{
-    ContinueAlteration,
-    UseAugmentation,
-    Complete,
-    StopUnsupported,
-}
-
-/// <summary>Mode 3 魔法阶段下一步；纯判定便于在不发送键鼠输入时验证状态机。</summary>
-public enum Mode3MagicDecision
-{
-    ContinueAlteration,
-    UseAugmentation,
-    ProceedToRegal,
-}
-
-public enum Mode3StartDecision
-{
-    ContinueFromNormal,
-    ScourFirst,
-    StopUnsupported,
-}
-
 public static class CraftDecisions
 {
+    internal static CraftTransitionReason GetAffixHeaderIssue(ItemParseResult item)
+    {
+        if (item.RecognizedExplicitHeaderCount > 0) return CraftTransitionReason.None;
+        if (item.HeaderLineCount > 0) return CraftTransitionReason.NoRecognizedExplicitAffixHeaders;
+        return item.Rarity == ItemRarity.Normal ? CraftTransitionReason.None : CraftTransitionReason.MissingAdvancedAffixHeaders;
+    }
+
     /// <summary>
     /// 保持原改造命中门槛：没有命中或排除命中继续；一词缀有命中去增幅，
-    /// 两词缀直接终检。未识别词缀数量不能被当作一条而误用增幅。
+    /// 零词缀继续改造，两词缀直接终检。
     /// </summary>
-    public static Mode2AlterationDecision AfterMode2Alteration(
+    public static FlowRoute AfterMode2Alteration(
         int explicitAffixCount, AffixCheckResult result, CraftRules rules)
-    {
-        if (explicitAffixCount is not (1 or 2)) return Mode2AlterationDecision.StopUnsupported;
-        if (result.HasExclude || !result.HasAnyHit) return Mode2AlterationDecision.ContinueAlteration;
-        if (explicitAffixCount == 1) return Mode2AlterationDecision.UseAugmentation;
-        return result.MeetsFinalRules(rules)
-            ? Mode2AlterationDecision.Complete
-            : Mode2AlterationDecision.ContinueAlteration;
-    }
+        => FlowPolicies.AffixProgression(explicitAffixCount, result.TotalHits, result.HasExclude,
+            result.MeetsFinalRules(rules), allowedCounts: count => count is >= 0 and <= 2, goalMin: 2, gate: null,
+            singleHit: FlowRoute.Next(Currency.Augmentation), overflow: FlowRoute.Stop, onGoal: FlowRoute.Complete);
 
     /// <summary>
     /// Mode 3 改造得到两条显式词缀但未达到魔法阶段阈值时，记录完整样本用于排查漏识别。
@@ -198,37 +205,28 @@ public static class CraftDecisions
         => !hasExclude && explicitAffixCount >= 2 && hits < threshold;
 
     /// <summary>Mode 3 每次启动都先确认底材状态；蓝/黄装先重铸，其他未知状态拒绝盲点。</summary>
-    public static Mode3StartDecision BeforeMode3(ItemRarity rarity) => rarity switch
-    {
-        ItemRarity.Normal => Mode3StartDecision.ContinueFromNormal,
-        ItemRarity.Magic or ItemRarity.Rare => Mode3StartDecision.ScourFirst,
-        _ => Mode3StartDecision.StopUnsupported,
-    };
+    public static FlowRoute BeforeMode3(ItemRarity rarity)
+        => FlowPolicies.RarityPrep(rarity, ItemRarity.Normal, canUsePrep: true,
+            next: FlowRoute.Next(Currency.Transmutation));
 
     /// <summary>
     /// 蜕变后必须先检查新生成的魔法词缀，再决定直接富豪、增幅或进入改造循环。
     /// 排除词缀在魔法阶段仍使用“跳过并继续改造”的既定语义。
     /// </summary>
-    public static Mode3MagicDecision AfterTransmutation(
+    public static FlowRoute AfterTransmutation(
         int explicitAffixCount, int hits, int threshold, bool hasExclude)
-        => hasExclude
-            ? Mode3MagicDecision.ContinueAlteration
-            : AfterAlteration(explicitAffixCount, hits, threshold);
+        => AfterAlteration(explicitAffixCount, hits, threshold, hasExclude);
 
     /// <summary>改造后：两词缀达到阈值去富豪；一词缀至少一命中才允许增幅。</summary>
-    public static Mode3MagicDecision AfterAlteration(int explicitAffixCount, int hits, int threshold)
-    {
-        if (explicitAffixCount >= 2)
-            return hits >= threshold ? Mode3MagicDecision.ProceedToRegal : Mode3MagicDecision.ContinueAlteration;
-        if (explicitAffixCount == 1 && hits >= 1)
-            return Mode3MagicDecision.UseAugmentation;
-        return Mode3MagicDecision.ContinueAlteration;
-    }
+    public static FlowRoute AfterAlteration(int explicitAffixCount, int hits, int threshold, bool hasExclude = false)
+        => FlowPolicies.AffixProgression(explicitAffixCount, hits, hasExclude, goal: false,
+            allowedCounts: count => count >= 0, goalMin: 2, gate: count => count >= threshold,
+            singleHit: FlowRoute.Next(Currency.Augmentation), overflow: FlowRoute.Repeat,
+            onGoal: FlowRoute.Next(Currency.Regal));
 
     /// <summary>增幅后先排除再判断魔法阶段阈值；即使已满足最终规则也必须先经过富豪。</summary>
-    public static Mode3MagicDecision AfterAugmentation(int hits, int threshold, bool hasExclude = false)
-        => !hasExclude && hits >= threshold
-            ? Mode3MagicDecision.ProceedToRegal : Mode3MagicDecision.ContinueAlteration;
+    public static FlowRoute AfterAugmentation(int hits, int threshold, bool hasExclude = false)
+        => !hasExclude && hits >= threshold ? FlowRoute.Next(Currency.Regal) : FlowRoute.Next(Currency.Alteration);
 }
 
 /// <summary>完整洗装规则（对齐 Python CraftRules + validate）。</summary>
@@ -236,19 +234,31 @@ public sealed class CraftRules
 {
     public CraftMode Mode { get; set; } = CraftMode.Single;
     public string SingleCurrency { get; set; } = Currency.Alteration;
-
+    public MapConfig Map { get; } = new() { Groups = { new GoalGroup() } };
     public List<AffixRule> PrimaryAffixes { get; } = [];
     public int PrimaryHitCount { get; set; } = 1;
-
     public List<AffixRule> SecondaryAffixes { get; } = [];
-    public int SecondaryHitCount { get; set; } = 0;
-
+    public int SecondaryHitCount { get; set; }
     public List<AffixRule> ExcludeAffixes { get; } = [];
+    // 仅运行快照缓存目标；编辑规则始终使用当前字段。
+    internal CraftGoal? ActiveGoal { get; private set; }
 
-    // 旧规则/预设的数量仍可读取；单通货的校验、执行和保存使用同一固定需求。
+    // 四种装备模式共用编辑数量；单通货的校验、运行快照与保存固定主1次0。
     // 庄园工艺兼做道具转换与洗装备，因此沿用可配置命中数；通货物品只有名称一个候选，主、次池合计最多命中 1 次。
     public int RequiredPrimaryHits => Mode == CraftMode.Single ? 1 : PrimaryHitCount;
     public int RequiredSecondaryHits => Mode == CraftMode.Single ? 0 : SecondaryHitCount;
+
+    public CraftGoal CreateGoal()
+    {
+        if (Mode == CraftMode.Map) return Map.CreateGoal();
+        var goal = new CraftGoal();
+        var group = new GoalGroup { RequiredPrimaryHits = RequiredPrimaryHits, RequiredSecondaryHits = RequiredSecondaryHits };
+        group.PrimaryAffixes.AddRange(PrimaryAffixes);
+        group.SecondaryAffixes.AddRange(SecondaryAffixes);
+        goal.Groups.Add(group);
+        goal.ExcludeAffixes.AddRange(ExcludeAffixes);
+        return goal;
+    }
 
     /// <summary>创建一次洗装运行使用的深拷贝，避免 UI 修改正在执行的规则。</summary>
     public CraftRules CreateSnapshot()
@@ -263,6 +273,13 @@ public sealed class CraftRules
         snapshot.PrimaryAffixes.AddRange(PrimaryAffixes.Select(rule => new AffixRule { Text = rule.Text }));
         snapshot.SecondaryAffixes.AddRange(SecondaryAffixes.Select(rule => new AffixRule { Text = rule.Text }));
         snapshot.ExcludeAffixes.AddRange(ExcludeAffixes.Select(rule => new AffixRule { Text = rule.Text }));
+        var map = Map.CreateSnapshot();
+        snapshot.Map.Strategy = map.Strategy;
+        snapshot.Map.UseExalt = map.UseExalt;
+        snapshot.Map.Groups.Clear();
+        snapshot.Map.Groups.AddRange(map.Groups);
+        snapshot.Map.ExcludeAffixes.AddRange(map.ExcludeAffixes);
+        snapshot.ActiveGoal = snapshot.CreateGoal();
         return snapshot;
     }
 
@@ -270,13 +287,14 @@ public sealed class CraftRules
     public (bool Ok, string Message) Validate()
     {
         if (!Enum.IsDefined(Mode))
-            return (false, "洗词缀模式无法识别，请重新选择模式");
+            return (false, "洗词缀模式无法识别。请重新选择工作模式。");
+        if (Mode == CraftMode.Map) return Map.Validate();
         if (PrimaryHitCount < 0 || SecondaryHitCount < 0)
-            return (false, "主/次词缀命中数不能为负数");
+            return (false, "主、次词缀的命中数须为 0 或正整数。请重新设置。");
         // 主0且次0 时 MeetsFinalRules 对任何物品都为真，第一次转换就会报「匹配成功」——必须启动前拦下。
         // 单池为0仍然合法（例如只用次池），所以只拒绝两个都为0 的组合。
         if (RequiredPrimaryHits == 0 && RequiredSecondaryHits == 0)
-            return (false, "主词缀与次级词缀的命中数都是 0，任何物品都会被判为成功；请至少设置一个命中数");
+            return (false, "请将主词缀或次级词缀的命中数设为至少 1。");
         var seenRules = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (poolName, rules) in new[]
                  {
@@ -290,25 +308,28 @@ public sealed class CraftRules
                 var text = rule.Text.Trim();
                 if (text.Length == 0) continue;
                 if (seenRules.TryGetValue(text, out var existingPool))
-                    return (false, $"词缀「{text}」同时存在于{existingPool}和{poolName}，请只保留一处");
+                {
+                    var pools = existingPool == poolName ? poolName : $"{existingPool}和{poolName}";
+                    return (false, $"词缀「{text}」在{pools}重复出现。请只保留一处。");
+                }
                 seenRules[text] = poolName;
             }
         }
 
         if (RequiredPrimaryHits > 0 && PrimaryAffixes.Count == 0)
-            return (false, $"主词缀命中数要求 {RequiredPrimaryHits}，但主词缀池为空");
+            return (false, $"主词缀池为空。请添加至少 {RequiredPrimaryHits} 条词缀。");
         if (RequiredPrimaryHits > PrimaryAffixes.Count)
-            return (false, $"主词缀命中数 {RequiredPrimaryHits} 超过主词缀池数量 {PrimaryAffixes.Count}");
+            return (false, $"主词缀池已有 {PrimaryAffixes.Count} 条，要求命中 {RequiredPrimaryHits} 条。请添加词缀或降低命中要求。");
         if (RequiredSecondaryHits > 0 && SecondaryAffixes.Count == 0)
-            return (false, $"次级词缀命中数要求 {RequiredSecondaryHits}，但次级词缀池为空");
+            return (false, $"次级词缀池为空。请添加至少 {RequiredSecondaryHits} 条词缀。");
         if (RequiredSecondaryHits > SecondaryAffixes.Count)
-            return (false, $"次级词缀命中数 {RequiredSecondaryHits} 超过次级词缀池数量 {SecondaryAffixes.Count}");
+            return (false, $"次级词缀池已有 {SecondaryAffixes.Count} 条，要求命中 {RequiredSecondaryHits} 条。请添加词缀或降低命中要求。");
 
         var total = PrimaryHitCount + SecondaryHitCount;
         if (Mode == CraftMode.AltAug && total > 2)
-            return (false, "Mode 2 总词缀命中数不能超过 2");
+            return (false, "主、次词缀合计命中数不能超过 2。请降低命中要求。");
         if (Mode == CraftMode.AltAugRegal && total > 3)
-            return (false, "Mode 3 总词缀命中数不能超过 3");
+            return (false, "主、次词缀合计命中数不能超过 3。请降低命中要求。");
         return (true, "");
     }
 }
@@ -316,6 +337,7 @@ public sealed class CraftRules
 /// <summary>词缀检查结果（对齐 Python AffixCheckResult）。</summary>
 public sealed class AffixCheckResult
 {
+    internal ItemParseResult? ParsedItem { get; set; }
     public int PrimaryHits { get; set; }
     public int SecondaryHits { get; set; }
     public bool HasExclude { get; set; }
@@ -330,12 +352,7 @@ public sealed class AffixCheckResult
 
     /// <summary>终检（对齐 Python meets_final_rules；排除=失败，铁律 #7 终检语义）。</summary>
     public bool MeetsFinalRules(CraftRules rules)
-    {
-        if (HasExclude) return false;
-        if (PrimaryHits < rules.RequiredPrimaryHits) return false;
-        if (SecondaryHits < rules.RequiredSecondaryHits) return false;
-        return true;
-    }
+        => (rules.ActiveGoal ?? rules.CreateGoal()).MeetsQuick(this);
 
     public bool HasAnyHit => PrimaryHits > 0 || SecondaryHits > 0;
 }

@@ -53,7 +53,8 @@ internal static class Mode2ShortcutChecks
             var session = new Session();
             var operations = new List<string>();
             var alchemyCount = 0;
-            Mode2PairedCurrencyLoop.RunScouringAlchemyAsync(Rules(), rarity, session.Begin, session.Release,
+            var rules = Rules();
+            Mode2PairedCurrencyLoop.RunScouringAlchemyAsync(rarity, session.Begin, session.Release,
                 _ =>
                 {
                     Require(session.Held, "Alt重铸必须保持Shift");
@@ -63,8 +64,9 @@ internal static class Mode2ShortcutChecks
                 {
                     Require(session.Held, "点金不能重新建立Shift会话");
                     operations.Add("点金");
-                    return Task.FromResult(++alchemyCount == 1
-                        ? Step(0, 0, "其他甲", "其他乙") : Step(1, 1, "甲", "乙"));
+                    var step = ++alchemyCount == 1 ? Step(0, 0, "其他甲", "其他乙") : Step(1, 1, "甲", "乙");
+                    return Task.FromResult(new Mode2PairedCurrencyLoop.ScourAlchemyRoll(step.Item,
+                        step.Result.MeetsFinalRules(rules)));
                 }, () => { }, CancellationToken.None).GetAwaiter().GetResult();
             var expected = rarity == ItemRarity.Normal
                 ? new[] { "点金", "重铸", "点金" } : new[] { "重铸", "点金", "重铸", "点金" };
@@ -78,10 +80,17 @@ internal static class Mode2ShortcutChecks
         var session = new Session();
         var alchemyCalls = 0;
         var failure = new IOException("模拟重铸未确认");
+        var rules = Rules();
         var actual = Capture<IOException>(() => Mode2PairedCurrencyLoop.RunScouringAlchemyAsync(
-            Rules(), ItemRarity.Rare, session.Begin, session.Release,
+            ItemRarity.Rare, session.Begin, session.Release,
             _ => Task.FromException(failure),
-            _ => { alchemyCalls++; return Task.FromResult(Step(1, 1, "甲", "乙")); },
+            _ =>
+            {
+                alchemyCalls++;
+                var step = Step(1, 1, "甲", "乙");
+                return Task.FromResult(new Mode2PairedCurrencyLoop.ScourAlchemyRoll(step.Item,
+                    step.Result.MeetsFinalRules(rules)));
+            },
             () => { }, CancellationToken.None).GetAwaiter().GetResult());
         Require(ReferenceEquals(failure, actual) && alchemyCalls == 0, "重铸失败必须停止，不能点金或补点");
         Require(session.Releases == 1 && !session.Held, "重铸异常必须释放Shift");
@@ -111,10 +120,19 @@ internal static class Mode2ShortcutChecks
             Capture<OperationCanceledException>(() =>
             {
                 if (scourAlch)
-                    Mode2PairedCurrencyLoop.RunScouringAlchemyAsync(Rules(), ItemRarity.Rare,
+                {
+                    var rules = Rules();
+                    Mode2PairedCurrencyLoop.RunScouringAlchemyAsync(ItemRarity.Rare,
                         session.Begin, session.Release, _ => { cts.Cancel(); return Task.CompletedTask; },
-                        _ => { baseCalls++; return Task.FromResult(Step(1, 1, "甲", "乙")); },
+                        _ =>
+                        {
+                            baseCalls++;
+                            var step = Step(1, 1, "甲", "乙");
+                            return Task.FromResult(new Mode2PairedCurrencyLoop.ScourAlchemyRoll(step.Item,
+                                step.Result.MeetsFinalRules(rules)));
+                        },
                         () => { }, cts.Token).GetAwaiter().GetResult();
+                }
                 else
                     Mode2PairedCurrencyLoop.RunAlterationAugmentationAsync(Rules(), session.Begin, session.Release,
                         _ => { baseCalls++; return Task.FromResult(Step(1, 0, "甲")); },
@@ -244,17 +262,17 @@ internal static class Mode2ShortcutChecks
         var coords = new Dictionary<string, Point> { ["item"] = new(400, 400), [Currency.Alteration] = new(100, 100) };
         Require(CraftEngine.CheckCoordinates(rules, coords, false, false) is null,
             "快捷改造增幅不应再要求增幅坐标");
-        Require(CraftEngine.CheckCoordinates(rules, coords, true, false) == "点金石坐标", "重铸点金必须要求常驻点金坐标");
+        Require(CraftEngine.CheckCoordinates(rules, coords, true, false) == "点金石", "重铸点金必须要求常驻点金坐标");
         coords = new() { ["item"] = new(400, 400), [Currency.Alchemy] = new(100, 100) };
         Require(CraftEngine.CheckCoordinates(rules, coords, true, false) is null,
             "快捷重铸点金不应再要求重铸坐标");
-        Require(CraftEngine.CheckCoordinates(rules, coords, false, false) == "改造石坐标", "改造增幅仍要求改造坐标");
+        Require(CraftEngine.CheckCoordinates(rules, coords, false, false) == "改造石", "改造增幅仍要求改造坐标");
         rules.Mode = CraftMode.AltAugRegal;
         coords = new() { ["item"] = new(400, 400), [Currency.Alteration] = new(100, 100) };
-        Require(CraftEngine.CheckCoordinates(rules, coords, false, false) == "增幅石坐标", "Mode3坐标契约保持");
+        Require(CraftEngine.CheckCoordinates(rules, coords, false, false) == "增幅石", "Mode3坐标契约保持");
         rules.Mode = CraftMode.Single;
         rules.SingleCurrency = Currency.Chaos;
-        Require(CraftEngine.CheckCoordinates(rules, coords, false, false) == "混沌石坐标", "单通货坐标契约保持");
+        Require(CraftEngine.CheckCoordinates(rules, coords, false, false) == "混沌石", "单通货坐标契约保持");
         Require(coords.Count == 2, "检查不能清除原坐标");
     }
 

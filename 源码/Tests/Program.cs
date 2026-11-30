@@ -1,6 +1,7 @@
 using ShiKe.Tools.Craft;
 using ShiKe.Tools.Clicker;
 using ShiKe.Tools.KeyLoop;
+using ShiKe.Tools.Potion;
 using ShiKe.Services;
 using ShiKe.Tools.Hideout;
 using ShiKe.Tools.Settings;
@@ -16,6 +17,67 @@ Console.OutputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false
 
 var tests = new (string Name, Action Run)[]
 {
+    ("B1 地图模式登记与策略快照兼容旧编号", MapGoalChecks.MapRegistrationAndSnapshotKeepLegacyModeValues),
+    ("B1 地图预设策略往返与旧预设默认值", MapGoalChecks.MapPresetRoundTripsStrategiesAndDefaultsLegacy),
+    ("B1 地图预设拒绝非法策略字段", MapGoalChecks.MapPresetRejectsInvalidStrategyFields),
+    ("B1 地图坐标逐项缺失提示", MapStorageChecks.MapCoordinatesNameEachMissingSlot),
+    ("B2 地图坐标仅要求当前策略通货", MapStorageChecks.MapCoordinatesRequireOnlyStrategyCurrencies),
+    ("阶段1 地图草稿全保存路径与重启恢复", UiArchitectureChecks.MapDraftsSurviveAllSavePathsAndRestart),
+    ("阶段1 装备地图与运行预设快照独立", MapGoalChecks.MapConfigurationKeepsGearAndMapSnapshotsIndependent),
+    ("阶段1 地图语义校验不阻塞装备", MapGoalChecks.MapValidationRejectsIncompleteGroupsWithoutBlockingGear),
+    ("阶段1 B2地图及装备迁移并记录丢弃组数", MapGoalChecks.MapPresetMigratesLegacyB2AndLogsDiscardedGearGroups),
+    ("阶段1b 无mode的B2预设按组和策略判定且不污染另一段", MapGoalChecks.LegacyB2PresetsWithoutModeChooseTheirOwnSection),
+    ("阶段1b 地图rules保留装备根字段而地图预设只应用地图", MapGoalChecks.MapRulesKeepRootGearWhilePresetsApplyOnlyMap),
+    ("阶段1b 单通货运行快照与预设计数固定主1次0", MapGoalChecks.SingleSnapshotsAndPresetsUseEffectiveHitCounts),
+    ("阶段1 预设仅应用存在的当前模式段", MapGoalChecks.MapPresetAppliesOnlyPresentCurrentSection),
+    ("阶段1 实际启动按段选择崇高且装备接受地图草稿", UiArchitectureChecks.CraftToolStartsWithCurrentSectionExaltAndGearBesideMapDraft),
+    ("B1 地图模式和策略存储往返", () => WithTempDirectory(MapStorageChecks.MapModeAndStrategyRoundTripThroughStorage)),
+    ("B1 地图存储拒绝坏字段并保护原件", () => WithTempDirectory(MapStorageChecks.MapStorageRejectsInvalidFieldsWithoutOverwriting)),
+    ("B1 地图工具无页面读写策略和预设", UiArchitectureChecks.MapToolLoadsAndSavesStrategiesWithoutPage),
+    ("B1 地图目标组内AND组外OR和缺失属性", MapGoalChecks.MapGoalUsesAndWithinGroupsAndOrBetweenGroups),
+    ("B1 地图全局排除覆盖两组同时命中", MapGoalChecks.MapGoalGlobalExclusionsOverrideBothSuccessfulGroups),
+    ("阶段2 地图缓存目标与完整判定等价", MapGoalChecks.MapFinalRulesMatchFullGoalsAcrossCachedAndLiveTargets),
+    ("B1 地图启动按序零选币零点击停止", () => WithTempDirectory(MapFlowChecks.MapStartupStopsInOrderWithoutSelectingOrClicking)),
+    ("B1 梦魇点金及白图混沌策略启动拦截", () => WithTempDirectory(MapFlowChecks.MapNightmareRejectsAlchAndNormalChaosAtStartup)),
+    ("B1 白图点金后连续崇高两次补满", () => WithTempDirectory(MapFlowChecks.MapAlchWhiteFillsTwoExalts)),
+    ("B1 点金未达标严格重铸点金循环", () => WithTempDirectory(MapFlowChecks.MapAlchMissUsesOnlyScourAndAlch)),
+    ("B1 点金策略首次崇高破坏目标回滚", () => WithTempDirectory(MapFlowChecks.MapAlchFirstExaltBreakRollsBack)),
+    ("B1 点金策略第二次崇高破坏目标回滚", () => WithTempDirectory(MapFlowChecks.MapAlchSecondExaltBreakRollsBack)),
+    ("B1 满六条地图跳过崇高", () => WithTempDirectory(MapFlowChecks.MapFullMapsSkipExaltForBothStrategies)),
+    ("B1 关闭崇高达标即完成", () => WithTempDirectory(MapFlowChecks.MapUseExaltFalseCompletesAtFourAffixes)),
+    ("B1 混沌策略白图点金连续混沌再补满", () => WithTempDirectory(MapFlowChecks.MapChaosWhiteLoopsAndFillsWithoutScouring)),
+    ("B1 混沌策略崇高破坏目标仅回混沌", () => WithTempDirectory(MapFlowChecks.MapChaosBrokenExaltAlwaysReturnsToChaos)),
+    ("B1 梦魇混沌达标不点崇高", () => WithTempDirectory(MapFlowChecks.MapNightmareChaosCompletesWithoutAnyExalt)),
+    ("B1 地图流程使用分组目标和属性缺失语义", () => WithTempDirectory(MapFlowChecks.MapGroupedGoalsAndMissingPropertiesControlFlow)),
+    ("B1 地图首组词缀目标达标即停", () => WithTempDirectory(MapFlowChecks.MapFirstGroupAffixGoalStopsAfterAlch)),
+    ("B1 装备排除不影响地图", () => WithTempDirectory(MapFlowChecks.MapIgnoresEquipmentExclusions)),
+    ("B1 全局排除按当前地图策略回滚", () => WithTempDirectory(MapFlowChecks.MapGlobalExclusionForcesTheSelectedRollback)),
+    ("B1 地图每一步先检查当前允许通货", () => WithTempDirectory(MapFlowChecks.MapEveryCurrencyChecksCurrentPermissionsBeforeSelecting)),
+    ("B1 崇高同文保护命中并停止补点", () => WithTempDirectory(MapFlowChecks.MapExaltUnchangedPreservesMatchAndStopsWithoutReclick)),
+    ("B1 崇高空读停止并提示手动取用", () => WithTempDirectory(MapFlowChecks.MapExaltEmptyReadStopsWithManualTakeHint)),
+    ("B1 崇高转换被拒停止且不回滚", () => WithTempDirectory(MapFlowChecks.MapExaltRejectedTransitionStopsWithoutRollback)),
+    ("B1 地图目标日志保留证据且不逐轮刷屏", () => WithTempDirectory(MapFlowChecks.MapGoalLogsContainEvidenceWithoutLoggingEveryMiss)),
+    ("Phase A 地图解析事实与属性隔离", ItemParsingChecks.MapProfileParsesFactsAndKeepsPropertiesOutOfAffixes),
+    ("Phase A 地图英文数值与装备选档边界", ItemParsingChecks.MapEnglishDecimalsAndProfileBoundary),
+    ("A2 六份真实地图样本事实验收", ItemParsingChecks.MapRealSamplesParseExpectedFacts),
+    ("A2 真实地图元数据隔离两种匹配视图", ItemParsingChecks.MapRealSamplesExcludeMetadataFromBothMatchViews),
+    ("A2 真实地图元数据规则误命中回归", ItemParsingChecks.MapRealSamplesDoNotMatchMetadataRules),
+    ("Phase A 装备解析和判定黄金差分", ItemParsingChecks.EquipmentParsingAndGoalsMatchBaseline),
+    ("Phase A 五流程黄金轨迹差分", () => WithTempDirectory(CraftFlowChecks.GoalMapGoldenTrajectories)),
+    ("Phase A 目标组内AND组外OR及属性缺失", CraftLoopChecks.GoalPropertiesAndGroupsRespectAndOrAndMissingValues),
+    ("Phase A 全局排除覆盖全部目标组", CraftLoopChecks.GoalExclusionsOverrideEveryGroup),
+    ("Phase A 候选组内唯一消费与跨组复用", CraftLoopChecks.GoalCandidatesAreConsumedOncePerGroupAndReusableAcrossGroups),
+    ("Phase A 目标校验与纯属性组", CraftLoopChecks.GoalValidationAcceptsPropertiesAndRejectsInvalidGroups),
+    ("Phase A 旧编辑字段与目标快照拷贝", CraftLoopChecks.GoalSnapshotAndLegacyEditorKeepAnIndependentFirstGroup),
+    ("Phase A 终检与旧计数参考差分", CraftLoopChecks.GoalFinalRulesAgreeWithLegacyCountOracle),
+    ("阶段2 运行快照缓存目标且编辑规则即时生效", CraftLoopChecks.RunSnapshotsCacheGoalsWhileLiveRulesFollowEdits),
+    ("Phase A 分组存储拒绝坏字段并兼容旧草稿", () => WithTempDirectory(ItemParsingChecks.GoalStorageRejectsMalformedGroupsAndKeepsLegacyDrafts)),
+    ("阶段1 存储只检查结构且启动再检查当前模式", () => WithTempDirectory(ItemParsingChecks.GoalStorageChecksTheSelectedMode)),
+    ("Phase A 工具和预设完整拷贝目标组", UiArchitectureChecks.GoalGroupsSurviveToolStoragePresetAndLegacyEditing),
+    ("Phase A AffixProgression双模式参数矩阵", CraftLoopChecks.FlowAffixProgressionMatchesMode2AndMode3ParameterMatrices),
+    ("Phase A 稀有度准备权限矩阵", CraftLoopChecks.FlowRarityPrepRespectsPermissions),
+    ("Phase A 富豪未达标到崇高达标完成", () => WithTempDirectory(CraftFlowChecks.RegalMissContinuesToExaltAndCompletes)),
+    ("Phase A 富豪与崇高均未达标才重铸", () => WithTempDirectory(CraftFlowChecks.RegalAndExaltMissReturnToScouring)),
     ("工具必须明确声明唯一的运行或纯页面能力", LifecycleDeclarationChecks.RegistrationRequiresExactlyOneLifecycleDeclaration),
     ("未知生命周期不能默认放行运行设置或更新", LifecycleDeclarationChecks.UndeclaredLifecyclesFailClosedEvenWithoutRegistry),
     ("新工具ID不能覆盖旧配置字段", LifecycleDeclarationChecks.LegacySettingsNamesCannotBeUsedAsToolIds),
@@ -96,10 +158,10 @@ var tests = new (string Name, Action Run)[]
     ("庄园工艺沿用可配置命中数且不显示通货", HarvestChecks.HarvestRulesUseConfiguredHits),
     ("庄园工艺模式可以通过rules.json存储校验", HarvestChecks.HarvestModeRoundTripsThroughStorage),
     ("庄园工艺命中即停止转换", HarvestLoopChecks.MatchedItemStopsLoop),
-    ("庄园工艺连续同结果达到阈值即停", HarvestLoopChecks.IdenticalResultsStopAtThreshold),
+    ("庄园工艺首份结果建立比较基线", HarvestLoopChecks.FirstResultEstablishesBaseline),
     ("庄园工艺复制失败立即停止", HarvestLoopChecks.CopyFailureStopsImmediately),
     ("庄园工艺取消后不再转换", HarvestLoopChecks.CancellationStopsBeforeNextConversion),
-    ("庄园工艺交替结果重置连续计数", HarvestLoopChecks.DifferentResultsResetIdenticalCounter),
+    ("庄园工艺交替结果依次成为比较基线", HarvestLoopChecks.DifferentResultsBecomeTheNextBaseline),
     ("庄园工艺通货不可能命中时第一次就停", HarvestLoopChecks.CurrencyWithImpossibleHitCountStopsAfterFirstConversion),
     ("庄园工艺通货名称命中次池时正常成功", HarvestLoopChecks.CurrencyNameMatchingSecondaryRuleSucceeds),
     ("庄园工艺循环复用Core判定并复制工艺区域", HarvestAsyncUsesAreaSlotAndLoop),
@@ -120,6 +182,7 @@ var tests = new (string Name, Action Run)[]
     ("分节更新不会丢失其他设置", SectionUpdatePreservesOtherSections),
     ("缺少数据文件仍使用正常默认值", MissingDataFilesRemainSupported),
     ("损坏设置不迁移也不覆盖", DamagedSettingsAreNotOverwritten),
+    ("药剂槽位支持旧布尔值和现行对象", LegacyAndCurrentPotionSlotsLoad),
     ("错误坐标不返回部分结果也不覆盖", InvalidCoordinatesAreNotOverwritten),
     ("损坏规则和预设不覆盖并兼容字典词缀", InvalidRulesAndPresetsAreProtected),
     ("文件占用和只读保存失败保留原件", InaccessibleFilesRemainIntact),
@@ -153,6 +216,7 @@ var tests = new (string Name, Action Run)[]
     ("洗装等待后失焦不得发送点击或复制", InputAuditFixChecks.CraftSendBoundaryRejectsForegroundLossAfterWaiting),
     ("洗装等待后取消不得发送点击或复制", InputAuditFixChecks.CraftSendBoundaryRejectsCancellationAfterWaiting),
     ("洗装发送门禁保留准备与发送顺序", InputAuditFixChecks.CraftSendBoundaryPreservesPreparationAndSendOrder),
+    ("连点取消前门禁和失焦暂停保留鼠标释放", InputAuditFixChecks.ClickerSendBoundaryPreservesCancellationAndRelease),
     ("一次性按键失去目标前台直接停止", InputAuditFixChecks.OneShotTapsReturnWhenTargetIsNotForeground),
     ("扫描码保留普通键与小键盘键", InputAuditFixChecks.KeyboardScanDescriptionsPreserveOrdinaryAndNumpadKeys),
     ("方向导航和Win键保留扩展扫描码身份", InputAuditFixChecks.KeyboardScanDescriptionsDistinguishExtendedKeys),
@@ -163,6 +227,7 @@ var tests = new (string Name, Action Run)[]
     ("侧键发送编码与按键循环槽位放行", MouseHotkeyChecks.MouseButtonEncodingAndKeyLoopSlots),
     ("设置页与槽位均捕获鼠标侧键", MouseHotkeyChecks.SettingsPageCapturesMouseButtons),
     ("按键循环槽位键与全局热键互相判冲突", MouseHotkeyChecks.KeyLoopSlotKeysConflictWithHotkeys),
+    ("循环与药剂槽双向检查冲突且允许解除旧冲突", KeyLoopAndPotionShareSlotConflicts),
     ("按键循环侧键槽位可启动并派发原始键名", MouseHotkeyChecks.KeyLoopEngineRunsMouseSlot),
     ("裸侧键与组合侧键同时派发", MouseHotkeyChecks.OverlappingModifierCombosBothDispatch),
     ("侧键按住松开必需修饰键立即停止", MouseHotkeyChecks.MouseHoldStopsWhenRequiredModifierReleased),
@@ -191,16 +256,19 @@ var tests = new (string Name, Action Run)[]
     ("Mode3增幅排除命中不能进入富豪", CraftAuditFixChecks.Mode3ExcludedAugmentationNeverAdvancesToRegal),
     ("Hideout 命令设置可完整往返", HideoutCommandRoundTrip),
     ("Mode3 改造阶段判定矩阵", Mode3AlterationDecisionMatrix),
-    ("Mode2改造判定保持一词缀增幅和两词缀终检", CraftLoopChecks.Mode2DecisionMatrixKeepsContracts),
+    ("零词缀 Mode2 改造决策保持一条增幅、两条终检", CraftLoopChecks.Mode2DecisionMatrixKeepsContracts),
     ("Mode2部分命中和排除结果保持当前改造阶段", CraftLoopChecks.Mode2PartialAndExcludedResultsStayInSamePhase),
     ("Mode2仅一条真实命中进入增幅", CraftLoopChecks.Mode2OneModifierMovesToAugmentation),
-    ("Mode2无法识别词缀数量时停止推进", CraftLoopChecks.Mode2UnrecognizedCountStopsWithoutNextRoll),
+    ("Mode2 改造超过两条显式词缀时停止推进", CraftLoopChecks.Mode2UnsupportedCountStopsWithoutNextRoll),
     ("Mode2停止后不执行下一次改造", CraftLoopChecks.Mode2CancelledBeforeReadDoesNotRoll),
     ("Mode2复制中取消不误报成功", CraftLoopChecks.Mode2CancelledAfterReadDoesNotReportSuccess),
     ("Mode2复制异常不追加通货操作", CraftLoopChecks.Mode2CopyFailureDoesNotRetryCurrency),
-    ("仅 Mode1/2 破碎蓝装改造允许相同结果", CraftLoopChecks.UnchangedAlterationRequiresFracturedMagicInMode1Or2),
-    ("破碎蓝装改造相同只补抄一次，常规转换校验照常", CraftAuditFixChecks.FracturedAlterationRepeatsOnlyOneSuccessfulCopy),
+    ("独立分裂标记与破碎词缀头均识别破碎", CraftLoopChecks.FracturedMarkersIdentifyTheItem),
+    ("破碎蓝装改造首份变化仍立即确认", () => WithTempDirectory(CraftFlowChecks.FracturedAlterationAcceptsFirstChangedCopy)),
     ("Mode2 破碎词缀占用真实词缀位", CraftLoopChecks.Mode2FracturedAffixesControlAugmentation),
+    ("英文破碎头计入显式词缀", CraftLoopChecks.EnglishFracturedAffixesCountAsExplicit),
+    ("破碎改造同文快速判定守卫", CraftLoopChecks.CanAcceptUnchangedAlterationGuards),
+    ("所有模式统一计入破碎词缀", CraftFlowChecks.AllModesCountFracturedAffixes),
     ("快捷改造增幅保持同一Shift会话", Mode2ShortcutChecks.AlterationAugmentationKeepsOneShiftSession),
     ("快捷改造两词缀完成不误用增幅", Mode2ShortcutChecks.TwoAffixesFinishWithoutAugmentation),
     ("快捷重铸点金跳过白装并保持会话", Mode2ShortcutChecks.ScouringAlchemySkipsWhiteAndKeepsSession),
@@ -234,6 +302,55 @@ var tests = new (string Name, Action Run)[]
     ("Mode3 增幅达标后必须进入富豪", Mode3AugmentationAlwaysProceedsToRegal),
     ("Mode3 启动稀有度判定矩阵", Mode3StartDecisionMatrix),
     ("Mode3 只记录两词缀未达阈值样本", Mode3DiagnosticCapturePolicy),
+    ("单通货和庄园只重试复制且使用各自坐标", () => WithTempDirectory(CraftFlowChecks.SingleAndHarvestRetryCopyWithoutRepeatingClick)),
+    ("停机诊断连续同文在错误事件前落盘", () => WithTempDirectory(CraftFlowChecks.StopDiagnosticsCapturesSameTextBeforeError)),
+    ("停机诊断跳过命中、稀有度不符和空复制", () => WithTempDirectory(CraftFlowChecks.StopDiagnosticsSkipsOtherOutcomes)),
+    ("启动基线与庄园空复制各有提示和预算日志", () => WithTempDirectory(CraftFlowChecks.CopyFailuresDistinguishBaselineAndHarvest)),
+    ("洗词缀运行错误共用提示且引擎日志保留完整异常", () => WithTempDirectory(CraftFlowChecks.FailureMessagesKeepFullExceptionsInEngineLog)),
+    ("洗词缀成功提示与报告使用通货使用次数", () => WithTempDirectory(CraftFlowChecks.SuccessMessageUsesUseCount)),
+    ("首次合格变化在第十一读仍归原击", () => WithTempDirectory(CraftFlowChecks.EleventhReadConfirmsWithoutReclick)),
+    ("各模式步骤空读夹同文后用原动作恢复", () => WithTempDirectory(CraftFlowChecks.EveryStepRecoversWithItsOwnInput)),
+    ("全同文在第十窗软停", () => WithTempDirectory(CraftFlowChecks.ConstantTextStopsOnTheTenthWindow)),
+    ("崇高同文按十窗软停并提示检查槽位，迟到加一归原击", () => WithTempDirectory(CraftFlowChecks.ExaltWithUnknownCapacityKeepsRecovery)),
+    ("单通货启动零点击拦不适用稀有度", () => WithTempDirectory(CraftFlowChecks.SingleStartupRejectsInapplicableCurrencyWithoutClick)),
+    ("第十击有合格变化仍优先命中", () => WithTempDirectory(CraftFlowChecks.LastPermittedWindowCanStillMatch)),
+    ("补点前复查保护命中并拒绝异常", () => WithTempDirectory(CraftFlowChecks.RecoveryRecheckPreventsAnExtraClick)),
+    ("一份有效同文只够诊断不够补点", () => WithTempDirectory(CraftFlowChecks.OneFreshSameCopyDoesNotQualify)),
+    ("崇高复查多两条显式词缀拒绝补点", () => WithTempDirectory(CraftFlowChecks.ExaltRecheckRejectsTwoAddedAffixes)),
+    ("恢复提示后停键或失焦不排入输入", () => WithTempDirectory(CraftFlowChecks.StopAtRecoveryNoticeQueuesNoInput)),
+    ("恢复发送边界核对 F6 与窗口身份", () => WithTempDirectory(CraftFlowChecks.RecoverySendBoundaryStopsOnF6OrWindowChange)),
+    ("原观察窗失焦后可确认变化但不可补点", () => WithTempDirectory(CraftFlowChecks.OriginalWindowPauseDoesNotAllowSupplement)),
+    ("首读与报告写入失败保持原动作次数", () => WithTempDirectory(CraftFlowChecks.FirstReadAndReportWriteFailureKeepActionCounts)),
+    ("Mode2 完整洗装流程保持 Shift 和备用复制", () => WithTempDirectory(CraftFlowChecks.Mode2ReusesAltCopyDuringShift)),
+    ("词缀证据统计全部属性头且破碎计入", CraftLoopChecks.AffixEvidenceCountsAllHeadersIncludingFractured),
+    ("零词缀转换保留 A/B 证据和严格数量门禁", CraftLoopChecks.TransitionReasonsDistinguishMissingHeadersAndCountMismatch),
+    ("零词缀 Mode3 无属性头蜕变进入改造并拒绝旧写入", () => WithTempDirectory(dir => CraftFlowChecks.TransmutationAcceptsMagicZero(dir, hasHeaders: false))),
+    ("零词缀 Mode3 只有基底和附魔头的蜕变进入改造", () => WithTempDirectory(dir => CraftFlowChecks.TransmutationAcceptsMagicZero(dir, hasHeaders: true))),
+    ("零词缀 Mode3 补点前蜕变确认归原击", () => WithTempDirectory(dir => CraftFlowChecks.TransmutationAcceptsMagicZero(dir, hasHeaders: false, late: true))),
+    ("零词缀 Mode3 蜕变超过两条时停止", () => WithTempDirectory(CraftFlowChecks.Mode3RejectsOverfullTransmutation)),
+    ("词缀证据 A 类增幅标题缺失提示补丁原因", () => WithTempDirectory(CraftFlowChecks.AugmentationReportsMissingAffixTitles)),
+    ("词缀证据 B 类增幅失败跨空读和回读保留", () => WithTempDirectory(CraftFlowChecks.AugmentationKeepsUnrecognizedHeaderEvidenceThroughRetries)),
+    ("零词缀 Mode2 无属性头基线允许启动", () => WithTempDirectory(dir => CraftFlowChecks.Mode2AcceptsMagicZeroBaseline(dir, hasHeaders: false))),
+    ("零词缀 Mode2 基底附魔头基线允许启动", () => WithTempDirectory(dir => CraftFlowChecks.Mode2AcceptsMagicZeroBaseline(dir, hasHeaders: true))),
+    ("零词缀 Mode2 第三次无头改造后停止", () => WithTempDirectory(dir => CraftFlowChecks.AlterationStopsAfterThreeZeroResults(dir, CraftMode.AltAug))),
+    ("零词缀 Mode2 第三次仅基底附魔头改造后停止", () => WithTempDirectory(dir => CraftFlowChecks.AlterationStopsAfterThreeZeroResults(dir, CraftMode.AltAug, hasImplicitHeaders: true))),
+    ("零词缀 Mode3 第三次仅基底附魔头改造后停止", () => WithTempDirectory(dir => CraftFlowChecks.AlterationStopsAfterThreeZeroResults(dir, CraftMode.AltAugRegal))),
+    ("零词缀 Mode2 仅累计已确认变化并在非零或排除时重置", () => WithTempDirectory(dir => CraftFlowChecks.ZeroAffixStreakCountsOnlyConfirmedChanges(dir, CraftMode.AltAug))),
+    ("零词缀 Mode3 仅累计已确认变化并在非零或排除时重置", () => WithTempDirectory(dir => CraftFlowChecks.ZeroAffixStreakCountsOnlyConfirmedChanges(dir, CraftMode.AltAugRegal))),
+    ("零词缀魔法基线可在重铸补点前复查", () => WithTempDirectory(CraftFlowChecks.ScouringRechecksMagicZeroBaseline)),
+    ("破碎改造同文提前收窗且仍按 10 窗停止", () => WithTempDirectory(CraftFlowChecks.FracturedAlterationClosesWindowEarlyButKeepsTenWindowStop)),
+    ("破碎改造同文收窗后复查接住晚到变化", () => WithTempDirectory(CraftFlowChecks.FracturedAlterationRecheckAcceptsLateChange)),
+    ("Mode1 破碎改造读不到词缀三次停止", () => WithTempDirectory(CraftFlowChecks.Mode1FracturedAlterationStopsAfterThreeZeroResults)),
+    ("退出保存错误必须走系统提示", ExitWarningChecks.ExitSaveErrorsUseNativeDialog),
+    ("启动权限提示策略与交接参数", AdminLaunchChecks.PolicyMatrixAndHandoff),
+    ("权限提示状态持久化且只提示一次", () => WithTempDirectory(AdminLaunchChecks.PromptStatePersistsOnce)),
+    ("零词缀路径保留稀有度、污染和严格通货门禁", () => WithTempDirectory(CraftFlowChecks.MagicZeroKeepsStrictCurrencyGates)),
+    ("词缀证据基线和 Shift 下无头触发备用复制", () => WithTempDirectory(CraftFlowChecks.HeaderlessCopyRetriesWithAlternateAndKeepsCurrencyOrder)),
+    ("词缀证据报告保存原文前 2 KB 和全部头计数", () => WithTempDirectory(CraftFlowChecks.AffixStopReportStoresBoundedOriginalTextAndHeaderCounts)),
+    ("破碎改造连续相同结果按实际点击统计", () => WithTempDirectory(CraftFlowChecks.FracturedReportCountsConsecutiveUnchangedClicks)),
+    ("Mode3 完整洗装流程与后台诊断", () => WithTempDirectory(CraftFlowChecks.Mode3KeepsCurrencyOrderAndWritesMiss)),
+    ("Mode3 慢写盘时缓冲最新样本", () => WithTempDirectory(CraftFlowChecks.Mode3DiagnosticsBufferNewestSamples)),
+    ("Mode3 诊断写入异常后继续处理后续样本", CraftFlowChecks.Mode3DiagnosticsContinuesAfterUnexpectedBatchFailure),
     ("单通货旧数量统一为主1次0且保留排除规则", SingleCurrencyUsesOnePrimaryHit),
     ("剪贴板只接受合法物品文本头", ClipboardItemHeaderValidation),
     ("输入层点击间隔计算", CraftClickIntervalSemantics),
@@ -241,6 +358,7 @@ var tests = new (string Name, Action Run)[]
     ("Clicker 和 KeyLoop 仅保留热键运行入口", ToolPagesUseHotkeysForRuntimeStart),
     ("滑块开关包含缓动动画", SwitchStyleContainsMotionAnimation),
     ("设置热键捕获成对暂停和恢复注册", SettingsHotkeyCaptureIsSymmetric),
+    ("三个按键录制入口共用归属与恢复重试", KeyLoopAuditFixChecks.SharedCaptureKeepsOneOwnerAndAllowsRestoreRetry),
     ("热键注册器替换钩子只在用例中使用", HotkeyRegistrationOverrideStaysTestOnly),
     ("启动性能覆盖首帧和 Craft 初始化", StartupTimingMarkersCoverFirstRender),
     ("启动测量不能在日常目录或未标记副本绕过单实例", StartupProfilesRequireOwnedCopy),
@@ -272,6 +390,9 @@ var tests = new (string Name, Action Run)[]
     ("SettingsTool 使用 host 分节完整往返", SettingsToolHostSectionRoundTrip),
     ("流动速度完整往返且保存失败保持原值", GradientSpeedSettingsRoundTrip),
     ("宿主只汇总已启用工具的热键", ToolHostBuildsEnabledHotkeySet),
+    ("组合启停后只注册当前工具热键", HotkeyCombinationChecks.OnlyEnabledToolsSurviveCombinationChanges),
+    ("重注册清空旧热键 id 不再派发", HotkeyCombinationChecks.StaleHotkeyIdsCannotDispatchAfterReRegister),
+    ("重复拨动开关也重建热键", HotkeyCombinationChecks.RepeatedToggleReconcilesWithoutChangingState),
     ("宿主跳过全部未绑定热键", ToolHostSkipsUnassignedHotkeys),
     ("音效扫描和路径解析限制在 sounds 目录", SoundFilesStayInsideSoundDirectory),
     ("网络版本比较使用 Version 语义", NetworkVersionComparisonIsNumeric),
@@ -682,6 +803,7 @@ static void DamagedSettingsAreNotOverwritten()
         foreach (var (text, kind) in new (string, StorageFailureKind)[]
         {
             ("{", StorageFailureKind.InvalidJson),
+            ("{\"host\":{\"auto_detect_poe\":true,\"auto_detect_poe\":false}}", StorageFailureKind.InvalidJson),
             ("[]", StorageFailureKind.InvalidData),
             ("null", StorageFailureKind.InvalidData),
             ("{\"host\":[]}", StorageFailureKind.InvalidData),
@@ -697,6 +819,12 @@ static void DamagedSettingsAreNotOverwritten()
             ("{\"keyloop\":{\"slots\":[null]}}", StorageFailureKind.InvalidData),
             ("{\"keyloop\":{\"slots\":[{\"enabled\":1}]}}", StorageFailureKind.InvalidData),
             ("{\"keyloop\":{\"slots\":[{\"delay_s\":\"1\"}]}}", StorageFailureKind.InvalidData),
+            ("{\"potion\":{\"enabled\":true,\"slots\":\"bad\"}}", StorageFailureKind.InvalidData),
+            ("{\"potion\":{\"enabled\":null}}", StorageFailureKind.InvalidData),
+            ("{\"potion\":{\"hotkey\":10}}", StorageFailureKind.InvalidData),
+            ("{\"potion\":{\"slots\":[null]}}", StorageFailureKind.InvalidData),
+            ("{\"potion\":{\"slots\":[{\"enabled\":\"true\"}]}}", StorageFailureKind.InvalidData),
+            ("{\"potion\":{\"slots\":[{\"key\":1}]}}", StorageFailureKind.InvalidData),
             ("{\"delay_ms\":null}", StorageFailureKind.InvalidData),
             ("{\"key_loop_slots\":[false]}", StorageFailureKind.InvalidData),
             ("{\"clicker_interval_ms\":\"wrong\"}", StorageFailureKind.InvalidData),
@@ -709,6 +837,27 @@ static void DamagedSettingsAreNotOverwritten()
             Equal(text, File.ReadAllText(path), "读取和后续保存均不得覆盖原始损坏设置");
             False(File.Exists(path + ".bak"), "未成功解析的内容不得触发迁移");
         }
+    });
+}
+
+static void LegacyAndCurrentPotionSlotsLoad()
+{
+    WithTempDirectory(directory =>
+    {
+        File.WriteAllText(Path.Combine(directory, "settings.json"), """
+            {"potion":{"enabled":true,"slots":[true,false,{"enabled":true,"key":"Oem3"}]}}
+            """);
+        var storage = new StorageService(directory);
+        var tool = new PotionTool();
+        tool.LoadSettings(JsonSerializer.SerializeToElement(storage.LoadSettings()["potion"]));
+        True(tool.IsEnabled && tool.IsSlotEnabled(0) && !tool.IsSlotEnabled(1) && tool.IsSlotEnabled(2),
+            "同一数组中的旧版和现行槽位均须加载启用状态");
+        Equal("1", tool.SlotKey(0), "旧版布尔槽位使用原默认键位");
+        Equal("Oem3", tool.SlotKey(2), "现行槽位保存自定义键位");
+        ToolSettingsPersistence.SaveSections(storage, [tool]);
+        var saved = storage.LoadSettings()["potion"]!["slots"]!;
+        True(saved[0]!["enabled"]!.GetValue<bool>() && !saved[1]!["enabled"]!.GetValue<bool>() &&
+             saved[2]!["key"]!.GetValue<string>() == "Oem3", "保存转换为现行格式后仍保留药剂槽设置");
     });
 }
 
@@ -740,7 +889,7 @@ static void InvalidRulesAndPresetsAreProtected()
         {
             "{\"primary_affixes\":\"bad\"}", "{\"primary_affixes\":null}",
             "{\"mode\":\"unknown\"}", "{\"mode\":0}", "{\"mode\":null}",
-            "{\"primary_hit_count\":-1}", "{\"secondary_hit_count\":-1}",
+            "{\"primary_hit_count\":\"1\"}", "{\"secondary_hit_count\":null}",
         })
         {
             File.WriteAllText(rulesPath, text);
@@ -923,13 +1072,16 @@ static void CursorReadFailureDoesNotSaveZeroCoordinate()
         var storage = new StorageService(directory);
         var recorder = new CoordinateRecorder(storage, () => cursor);
         var slot = new CoordinateSlot { SlotId = "item", DisplayName = "装备位置" };
-        var failures = 0;
-        recorder.RecordingFailed += (_, _) => failures++;
+        var failures = new List<string>();
+        recorder.RecordingFailed += (_, message) => failures.Add(message);
 
         recorder.StartRecording(slot);
         recorder.OnRecordHotkey();
         True(recorder.IsRecording, "读取失败后应保留录制状态供重试");
-        Equal(1, failures, "读取失败应发出一次明确事件");
+        Equal(1, failures.Count, "读取失败应发出一次明确事件");
+        True(failures[0].Contains("无法读取鼠标位置", StringComparison.Ordinal) &&
+             failures[0].Contains("将鼠标移到「装备位置」后再次按录制热键", StringComparison.Ordinal),
+            "读取失败应提示重试动作和当前录制位置");
         Equal(0, storage.LoadCoordinates().Count, "读取失败不得写入 (0,0) 或其他坐标");
 
         cursor = new Point(123, 456);
@@ -1115,6 +1267,68 @@ static void KeyLoopValidatesEnabledSlots()
     True(tool.ValidateSlots() is null, "合法槽位配置应允许启动");
 }
 
+static void KeyLoopAndPotionShareSlotConflicts() => RunInSta(() => WithTempDirectory(directory =>
+{
+    var registry = new ToolRegistry();
+    var keyLoop = new KeyLoopTool();
+    var potion = new PotionTool();
+    registry.Register(keyLoop);
+    registry.Register(potion);
+    var storage = new StorageService(directory);
+    var host = new ToolHost(registry, storage);
+    host.Hotkeys.RegistrationOverride = _ => [];
+    keyLoop.Initialize(host);
+    potion.Initialize(host);
+    try
+    {
+        keyLoop.LoadSettings(JsonSerializer.SerializeToElement(new { enabled = true }));
+        potion.LoadSettings(JsonSerializer.SerializeToElement(new { enabled = true }));
+        keyLoop.Slots[0].Enabled = true;
+        keyLoop.Slots[0].Key = "6";
+        keyLoop.Slots[1].Key = "2"; // 仍在停用的旧槽位
+        ToolSettingsPersistence.SaveSections(storage, registry.Tools);
+
+        var path = Path.Combine(directory, "settings.json");
+        var saved = File.ReadAllText(path);
+        True(IdentifiesSlots(keyLoop.UpdateSlot(0, key: "1"), "按键循环槽位 1", "药剂槽 1"),
+            "循环录制应拒绝药剂已用的同一物理键");
+        True(IdentifiesSlots(keyLoop.UpdateSlot(1, enabled: true), "按键循环槽位 2", "药剂槽 2"),
+            "旧槽位从停用切到启用也须检查药剂冲突");
+        Throws<InvalidOperationException>(() => potion.SetSlotKey(0, "6"), "药剂录制应拒绝按键循环已用的键");
+        True(keyLoop.Slots[0].Key == "6" && !keyLoop.Slots[1].Enabled && potion.SlotKey(0) == "1" &&
+             File.ReadAllText(path) == saved, "拒绝的修改不得改变运行配置和磁盘文件");
+
+        keyLoop.Slots[0].Key = "1"; // 模拟从旧版加载的冲突，不能进入运行。
+        keyLoop.Slots[1].Enabled = true;
+        True(IdentifiesSlots(keyLoop.ValidateSlots(), "按键循环槽位 1", "药剂槽 1"), "启动也须检查旧配置冲突");
+        True(keyLoop.UpdateSlot(0, key: string.Empty) is null && keyLoop.Slots[0].Key == string.Empty,
+            "旧配置存在冲突时仍可清空键位");
+        True(keyLoop.UpdateSlot(1, enabled: false) is null && !keyLoop.Slots[1].Enabled,
+            "旧配置存在冲突时仍可停用槽位");
+
+        True(potion.SetEnabled(false).Success && keyLoop.UpdateSlot(0, key: "1") is null && keyLoop.ValidateSlots() is null,
+            "已停用工具的药剂槽不参与冲突检测");
+        True(!potion.SetEnabled(true).Success && !potion.IsEnabled, "尝试启用药剂工具时必须检查新生效的槽位冲突");
+        True(keyLoop.SetEnabled(false).Success && potion.SetEnabled(true).Success,
+            "先停用循环即可启用药剂");
+        True(!keyLoop.SetEnabled(true).Success && !keyLoop.IsEnabled, "尝试启用循环工具时同样检查冲突");
+    }
+    finally
+    {
+        keyLoop.OnShutdown();
+        potion.OnShutdown();
+        host.Hotkeys.UnregisterAll();
+        host.Foreground.Dispose();
+        host.Sound.Dispose();
+        host.Notification.Dispose();
+        host.Network.Dispose();
+    }
+
+    static bool IdentifiesSlots(string? message, string first, string second)
+        => message is not null && message.Contains(first, StringComparison.Ordinal) &&
+           message.Contains(second, StringComparison.Ordinal);
+}));
+
 static void HideoutCommandRoundTrip()
 {
     var source = new HideoutTool();
@@ -1141,46 +1355,49 @@ static void HideoutCommandRoundTrip()
 
 static void Mode3AlterationDecisionMatrix()
 {
-    Equal(Mode3MagicDecision.ProceedToRegal, CraftDecisions.AfterAlteration(2, 2, 2), "两词缀达阈值应去富豪");
-    Equal(Mode3MagicDecision.ContinueAlteration, CraftDecisions.AfterAlteration(2, 1, 2), "两词缀不足阈值应继续改造");
-    Equal(Mode3MagicDecision.UseAugmentation, CraftDecisions.AfterAlteration(1, 1, 2), "一词缀有命中应增幅");
-    Equal(Mode3MagicDecision.ContinueAlteration, CraftDecisions.AfterAlteration(1, 0, 2), "一词缀无命中应继续改造");
+    Equal(FlowRoute.Next(Currency.Regal), CraftDecisions.AfterAlteration(2, 2, 2), "两词缀达阈值应去富豪");
+    Equal(FlowRoute.Repeat, CraftDecisions.AfterAlteration(2, 1, 2), "两词缀不足阈值应继续改造");
+    Equal(FlowRoute.Next(Currency.Augmentation), CraftDecisions.AfterAlteration(1, 1, 2), "一词缀有命中应增幅");
+    Equal(FlowRoute.Repeat, CraftDecisions.AfterAlteration(1, 0, 2), "一词缀无命中应继续改造");
 }
 
 static void Mode3TransmutationDecisionMatrix()
 {
-    Equal(Mode3MagicDecision.ProceedToRegal,
+    Equal(FlowRoute.Repeat,
+        CraftDecisions.AfterTransmutation(0, 1, 0, false),
+        "零词缀时即使名称命中且阈值为零也应进入改造");
+    Equal(FlowRoute.Next(Currency.Regal),
         CraftDecisions.AfterTransmutation(2, 2, 2, false),
         "蜕变直接得到两条达标词缀时必须跳过改造并进入富豪");
-    Equal(Mode3MagicDecision.UseAugmentation,
+    Equal(FlowRoute.Next(Currency.Augmentation),
         CraftDecisions.AfterTransmutation(1, 1, 2, false),
         "蜕变直接得到单条命中词缀时必须跳过改造并进入增幅");
-    Equal(Mode3MagicDecision.ContinueAlteration,
+    Equal(FlowRoute.Repeat,
         CraftDecisions.AfterTransmutation(2, 1, 2, false),
         "蜕变得到两条但命中不足时才应进入改造");
-    Equal(Mode3MagicDecision.ContinueAlteration,
+    Equal(FlowRoute.Repeat,
         CraftDecisions.AfterTransmutation(2, 2, 2, true),
         "蜕变命中排除词缀时必须进入改造，不能直接富豪");
 }
 
 static void Mode3AugmentationAlwaysProceedsToRegal()
 {
-    Equal(Mode3MagicDecision.ProceedToRegal, CraftDecisions.AfterAugmentation(2, 2), "增幅达阈值必须去富豪");
-    Equal(Mode3MagicDecision.ProceedToRegal, CraftDecisions.AfterAugmentation(3, 2), "即使已满足最终命中也不能在富豪前成功");
-    Equal(Mode3MagicDecision.ContinueAlteration, CraftDecisions.AfterAugmentation(1, 2), "增幅不足阈值应继续改造");
+    Equal(FlowRoute.Next(Currency.Regal), CraftDecisions.AfterAugmentation(2, 2), "增幅达阈值必须去富豪");
+    Equal(FlowRoute.Next(Currency.Regal), CraftDecisions.AfterAugmentation(3, 2), "即使已满足最终命中也不能在富豪前成功");
+    Equal(FlowRoute.Next(Currency.Alteration), CraftDecisions.AfterAugmentation(1, 2), "增幅不足阈值应继续改造");
 }
 
 static void Mode3StartDecisionMatrix()
 {
-    Equal(Mode3StartDecision.ContinueFromNormal, CraftDecisions.BeforeMode3(ItemRarity.Normal),
+    Equal(FlowRoute.Next(Currency.Transmutation), CraftDecisions.BeforeMode3(ItemRarity.Normal),
         "普通物品应直接进入蜕变阶段");
-    Equal(Mode3StartDecision.ScourFirst, CraftDecisions.BeforeMode3(ItemRarity.Magic),
+    Equal(FlowRoute.Next(Currency.Scouring), CraftDecisions.BeforeMode3(ItemRarity.Magic),
         "魔法物品应先重铸");
-    Equal(Mode3StartDecision.ScourFirst, CraftDecisions.BeforeMode3(ItemRarity.Rare),
+    Equal(FlowRoute.Next(Currency.Scouring), CraftDecisions.BeforeMode3(ItemRarity.Rare),
         "稀有物品应先重铸");
-    Equal(Mode3StartDecision.StopUnsupported, CraftDecisions.BeforeMode3(ItemRarity.Unique),
+    Equal(FlowRoute.Stop, CraftDecisions.BeforeMode3(ItemRarity.Unique),
         "传奇物品必须停止");
-    Equal(Mode3StartDecision.StopUnsupported, CraftDecisions.BeforeMode3(ItemRarity.Unknown),
+    Equal(FlowRoute.Stop, CraftDecisions.BeforeMode3(ItemRarity.Unknown),
         "未知稀有度必须停止");
 }
 
@@ -1205,8 +1422,12 @@ static void SingleCurrencyUsesOnePrimaryHit()
         rules.SecondaryAffixes.Add(new AffixRule { Text = "抗性" });
         True(rules.Validate().Ok, "旧单通货数量不能改变新的一命中规则");
         var snapshot = rules.CreateSnapshot();
-        Equal(1, snapshot.PrimaryHitCount, "实际执行快照必须固定主1");
-        Equal(0, snapshot.SecondaryHitCount, "实际执行快照必须固定次0");
+        Equal(1, snapshot.RequiredPrimaryHits, "实际执行快照必须固定主1");
+        Equal(0, snapshot.RequiredSecondaryHits, "实际执行快照必须固定次0");
+        Equal(1, snapshot.PrimaryHitCount, "实际执行快照主数量固定1");
+        Equal(0, snapshot.SecondaryHitCount, "实际执行快照次数量固定0");
+        Equal(primary, rules.PrimaryHitCount, "源装备共享主数量保持");
+        Equal(secondary, rules.SecondaryHitCount, "源装备共享次数量保持");
         True(new AffixCheckResult { PrimaryHits = 1 }.MeetsFinalRules(rules), "主池任意一条应成功");
         False(new AffixCheckResult { PrimaryHits = 0, SecondaryHits = 2 }.MeetsFinalRules(rules), "次池不能代替主池目标");
         False(new AffixCheckResult { PrimaryHits = 1, HasExclude = true }.MeetsFinalRules(rules), "排除仍必须使终检失败");
@@ -1313,9 +1534,9 @@ static void HotkeyRegistrationOverrideStaysTestOnly()
 static void HarvestAsyncUsesAreaSlotAndLoop()
 {
     var root = FindProjectRoot();
-    var engine = File.ReadAllText(Path.Combine(root, "Tools", "Craft", "CraftEngine.cs"));
+    var engine = File.ReadAllText(Path.Combine(root, "Tools", "Craft", "CraftRun.cs"));
     var start = engine.IndexOf("private async Task HarvestAsync", StringComparison.Ordinal);
-    var end = engine.IndexOf("private async Task ClickHarvestBenchAsync", StringComparison.Ordinal);
+    var end = engine.IndexOf("private Task ClickHarvestBenchAsync", StringComparison.Ordinal);
     True(start >= 0 && end > start, "必须能定位 HarvestAsync 方法体");
     var body = engine[start..end];
     True(body.Contains("HarvestLoop.RunAsync(", StringComparison.Ordinal),
@@ -1329,13 +1550,13 @@ static void HarvestAsyncUsesAreaSlotAndLoop()
 static void SettingsHotkeyCaptureIsSymmetric()
 {
     var root = FindProjectRoot();
-    var tool = File.ReadAllText(Path.Combine(root, "Tools", "Settings", "SettingsTool.cs"));
+    var session = File.ReadAllText(Path.Combine(root, "Host", "HotkeyCaptureSession.cs"));
     var page = File.ReadAllText(Path.Combine(root, "Tools", "Settings", "SettingsPage.xaml.cs"));
-    True(tool.Contains("BeginHotkeyCapture", StringComparison.Ordinal) &&
-         tool.Contains("host.Hotkeys.UnregisterAll()", StringComparison.Ordinal),
+    True(page.Contains("BeginHotkeyCapture", StringComparison.Ordinal) &&
+         session.Contains("host.Hotkeys.UnregisterAll()", StringComparison.Ordinal),
         "开始捕获时必须暂停已注册热键");
-    True(tool.Contains("EndHotkeyCapture", StringComparison.Ordinal) &&
-         tool.Contains("host.Hotkeys.ReRegister(host.BuildHotkeyRequests())", StringComparison.Ordinal),
+    True(page.Contains("EndHotkeyCapture", StringComparison.Ordinal) &&
+         session.Contains("host.Hotkeys.ReRegister(host.BuildHotkeyRequests())", StringComparison.Ordinal),
         "结束或取消捕获时必须恢复当前热键集合");
     True(page.Contains("CancelCaptureBecauseWindowInactive", StringComparison.Ordinal) &&
          page.Contains("DeactivatePage", StringComparison.Ordinal),
@@ -1627,7 +1848,10 @@ static void SettingsDetectsSemanticHotkeyConflicts()
     var hotkeys = new HotkeySettings(
         "Ctrl+Alt+F5", "Alt+Ctrl+F5", "F7", "F8", "F11", "F9", "F2");
     var errors = SettingsValidation.ValidateHotkeys(hotkeys);
-    True(errors.Any(error => error.Contains("冲突", StringComparison.Ordinal)),
+    True(errors.Any(error => error.Contains("与多个功能冲突", StringComparison.Ordinal) &&
+                             error.Contains("启动洗装", StringComparison.Ordinal) &&
+                             error.Contains("停止洗装", StringComparison.Ordinal) &&
+                             error.Contains("更换重复的热键", StringComparison.Ordinal)),
         "修饰键顺序不同的同一触发器必须判为冲突");
 
     var standaloneToggle = hotkeys with { CraftStart = "Ctrl", CraftStop = "F6" };
@@ -1725,7 +1949,9 @@ static void CraftRequiresValidStopHotkey()
     foreach (var key in new[] { "", "  ", "Ctrl", "not-a-key" })
     {
         craft.HotkeyStop = key;
-        True(craft.ValidateStartHotkeys() is not null, "停止键缺失或非法时启动检查必须失败");
+        var message = craft.ValidateStartHotkeys();
+        True(message is not null && message.Contains("停止热键未绑定或无法识别", StringComparison.Ordinal) &&
+             message.Contains("在设置中重新绑定", StringComparison.Ordinal), "停止键缺失或非法时应拒绝启动并提示到设置修改");
     }
     foreach (var key in new[] { "F6", "Ctrl+F6" })
     {

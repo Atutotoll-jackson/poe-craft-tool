@@ -90,12 +90,9 @@ public sealed partial class CraftTool : ITool, ICoordinateProvider, IEnableableT
         if (data["single_currency"] is JsonValue sc)
             Rules.SingleCurrency = sc.GetValue<string>() ?? Currency.Alteration;
 
-        Rules.PrimaryHitCount = ReadInt(data, "primary_hit_count", 1);
-        Rules.SecondaryHitCount = ReadInt(data, "secondary_hit_count", 0);
-
-        ReadAffixes(data, "primary_affixes", Rules.PrimaryAffixes);
-        ReadAffixes(data, "secondary_affixes", Rules.SecondaryAffixes);
-        ReadAffixes(data, "exclude_affixes", Rules.ExcludeAffixes);
+        var preset = CraftPreset.FromJson(data, Diag.Log, isRulesFile: true);
+        preset.ApplyGearTo(Rules);
+        preset.ApplyMapTo(Rules);
     }
 
     private void LoadCoordinates()
@@ -115,29 +112,11 @@ public sealed partial class CraftTool : ITool, ICoordinateProvider, IEnableableT
             "alt_aug" => CraftMode.AltAug,
             "alt_aug_regal" => CraftMode.AltAugRegal,
             "harvest" => CraftMode.Harvest,
+            "map" => CraftMode.Map,
             _ => CraftMode.Single,
         },
         _ => CraftMode.Single,
     };
-
-    private static int ReadInt(JsonObject obj, string key, int fallback)
-        => obj[key] is JsonValue v && v.TryGetValue<int>(out var i) ? i : fallback;
-
-    private static void ReadAffixes(JsonObject obj, string key, List<AffixRule> target)
-    {
-        if (obj[key] is not JsonArray arr) return;
-        foreach (var item in arr)
-        {
-            var text = item switch
-            {
-                JsonValue v when v.TryGetValue<string>(out var s) => s,          // 旧版字符串
-                JsonObject o when o["text"] is JsonValue tv && tv.TryGetValue<string>(out var t) => t, // dict 形式
-                _ => null,
-            };
-            if (!string.IsNullOrWhiteSpace(text))
-                target.Add(new AffixRule { Text = text });
-        }
-    }
 
     public FrameworkElement CreatePage() => _page ??= new CraftPage(_host!, this);
 
@@ -161,10 +140,22 @@ public sealed partial class CraftTool : ITool, ICoordinateProvider, IEnableableT
     public CraftPreset? LoadPreset(string name)
     {
         var data = _host?.Storage.LoadPreset(name);
-        return data is null ? null : CraftPreset.FromJson(data);
+        if (data is null) return null;
+        return CraftPreset.FromJson(data, Diag.Log);
     }
 
-    public void SavePreset(string name) => _host?.Storage.SavePreset(name, CraftPreset.FromRules(Rules).ToJson());
+    public void SavePreset(string name)
+    {
+        if (_host is null) return;
+        _host.Storage.SavePreset(name, SerializeEditedRules("保存预设", Path.Combine(PresetDirectory, name + ".json"), Rules.Mode));
+    }
+
+    private JsonObject SerializeEditedRules(string operation, string path, CraftMode? onlyMode = null)
+    {
+        try { return CraftPreset.FromRules(Rules, onlyMode).ToJson(); }
+        // 结构错误仍走现有可恢复配置错误通道；未完成的地图目标可以保存。
+        catch (InvalidDataException error) { throw new StorageException(operation, path, error); }
+    }
 
     public void DeletePreset(string name) => _host?.Storage.DeletePreset(name);
 
@@ -216,22 +207,15 @@ public sealed partial class CraftTool : ITool, ICoordinateProvider, IEnableableT
     public void SaveRulesToStorage()
     {
         if (_host is null) return;
-        var obj = new JsonObject
-        {
-            ["mode"] = (int)Rules.Mode,
-            ["single_currency"] = Rules.SingleCurrency,
-            ["primary_affixes"] = new JsonArray(Rules.PrimaryAffixes.Select(a => (JsonNode)a.Text).ToArray()),
-            ["primary_hit_count"] = Rules.RequiredPrimaryHits,
-            ["secondary_affixes"] = new JsonArray(Rules.SecondaryAffixes.Select(a => (JsonNode)a.Text).ToArray()),
-            ["secondary_hit_count"] = Rules.RequiredSecondaryHits,
-            ["exclude_affixes"] = new JsonArray(Rules.ExcludeAffixes.Select(a => (JsonNode)a.Text).ToArray()),
-        };
+        var obj = SerializeEditedRules("保存规则", Path.Combine(_host.Storage.DataDir, "rules.json"));
+        obj["mode"] = (int)Rules.Mode;
+        obj["single_currency"] = Rules.SingleCurrency;
         _host.Storage.SaveRules(obj);
     }
 
     internal string? ValidateStartHotkeys()
         => HotkeyParser.Parse(HotkeyStop) is null
-            ? "洗装停止热键未绑定或无法识别，请先在设置中绑定有效停止热键"
+            ? "停止热键未绑定或无法识别。请在设置中重新绑定。"
             : null;
 
     public void Start()
@@ -239,7 +223,7 @@ public sealed partial class CraftTool : ITool, ICoordinateProvider, IEnableableT
         if (_host is null || _engine is null) return;
         if (!_enabled)
         {
-            _host.Notification.ShowError("洗词缀当前未启用，请先在洗词缀页面打开功能开关");
+            _host.Notification.ShowError("洗词缀尚未启用。请在洗词缀页打开功能开关。");
             return;
         }
         var hotkeyError = ValidateStartHotkeys();
@@ -250,7 +234,7 @@ public sealed partial class CraftTool : ITool, ICoordinateProvider, IEnableableT
         }
         if (string.IsNullOrWhiteSpace(_host.Foreground.TargetProcess))
         {
-            _host.Notification.ShowError("尚未锁定游戏进程，请先启动游戏或在设置中选择目标进程");
+            _host.Notification.ShowError(ForegroundDetector.UnconfiguredTargetMessage);
             return;
         }
 
@@ -262,8 +246,9 @@ public sealed partial class CraftTool : ITool, ICoordinateProvider, IEnableableT
         }
 
         _engine.SetStopKey(HotkeyStop); // 设置停止键 VK（GetAsyncKeyState 轮询用）
+        var useExalt = Rules.Mode == CraftMode.Map ? Rules.Map.UseExalt : UseExalt;
         _engine.Start(Rules, Coordinates, DelayMs, SoundEnabled, PopupEnabled,
-            SelectedSound, ExhaustionThreshold, Mode2ScourAlch, UseExalt);
+            SelectedSound, ExhaustionThreshold, Mode2ScourAlch, useExalt);
         if (_engine.IsRunning && PopupEnabled)
             _host.Notification.Show("▶ 洗词缀 启动");
     }
@@ -287,27 +272,26 @@ public sealed partial class CraftTool : ITool, ICoordinateProvider, IEnableableT
     private void NotifyStartForegroundRejected()
     {
         if (_host is null) return;
-        if (string.IsNullOrWhiteSpace(_host.Foreground.TargetProcess))
+        var target = _host.Foreground.TargetProcess;
+        if (string.IsNullOrWhiteSpace(target))
         {
             Diag.Log("[洗装] 启动热键: 未配置目标进程，拒绝启动");
-            _host.Notification.ShowError("尚未锁定游戏进程，请先启动游戏或在设置中选择目标进程");
+            _host.Notification.ShowError(ForegroundDetector.UnconfiguredTargetMessage);
             return;
         }
 
         var current = ForegroundDetector.GetForegroundProcessName();
-        Diag.Log($"[洗装] 启动热键: 前台检查失败, TargetProcess={_host.Foreground.TargetProcess}, 当前前台={current ?? "(null)"}");
+        Diag.Log($"[洗装] 启动热键: 前台检查失败, TargetProcess={target}, 当前前台={current ?? "(null)"}");
         if (string.IsNullOrEmpty(current))
         {
-            // 前台进程获取失败：OpenProcess 被拒（游戏管理员 + 拾刻普通权限）
             _host.Notification.ShowError(
-                $"无法获取前台进程（目标: {_host.Foreground.TargetProcess}）\n\n" +
-                "游戏可能以管理员身份运行，而拾刻不是。\n" +
-                "请关闭拾刻后，右键「以管理员身份运行」再试。");
+                "无法识别前台窗口的进程。请切回游戏后重试；若游戏以管理员身份运行，请以相同权限启动拾刻。\n" +
+                $"目标进程　{target}");
         }
         else
         {
             _host.Notification.ShowError(
-                $"请切换到游戏窗口后重试\n\n当前前台: {current}\n目标: {_host.Foreground.TargetProcess}");
+                $"请切换到游戏窗口后重试。\n当前前台　{current}\n目标进程　{target}");
         }
     }
 
