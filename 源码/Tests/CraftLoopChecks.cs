@@ -33,6 +33,82 @@ internal static class CraftLoopChecks
             "本次不改变无命中时继续改造的产品规则");
     }
 
+    public static void Mode2AugmentOnSingleMissOptionControlsRoute()
+    {
+        var off = Rules();
+        var offSnapshot = off.CreateSnapshot();
+        var on = Rules();
+        on.AugmentOnSingleMiss = true;
+        var onSnapshot = on.CreateSnapshot();
+
+        // 默认关闭：一条词缀无命中继续改造（不浪费增幅石）。
+        Equal(FlowRoute.Repeat,
+            CraftDecisions.AfterMode2Alteration(1, new AffixCheckResult(), off),
+            "默认关闭时一条词缀无命中仍继续改造");
+        Equal(FlowRoute.Repeat,
+            CraftDecisions.AfterMode2Alteration(1, new AffixCheckResult(), offSnapshot),
+            "关闭快照须与源规则一致，仍继续改造");
+        Require(!offSnapshot.AugmentOnSingleMiss, "快照须保留关闭状态");
+
+        // 开启：一条词缀无命中去增幅试探；命中仍照旧；排除命中不增幅；两条词缀仍走终检。
+        Equal(FlowRoute.Next(Currency.Augmentation),
+            CraftDecisions.AfterMode2Alteration(1, new AffixCheckResult(), on),
+            "开启后一条词缀无命中应去增幅试探");
+        Equal(FlowRoute.Next(Currency.Augmentation),
+            CraftDecisions.AfterMode2Alteration(1, new AffixCheckResult(), onSnapshot),
+            "开启快照与源规则一致");
+        Equal(FlowRoute.Next(Currency.Augmentation),
+            CraftDecisions.AfterMode2Alteration(1, new AffixCheckResult { PrimaryHits = 1 }, on),
+            "一条词缀有命中仍去增幅");
+        Equal(FlowRoute.Repeat,
+            CraftDecisions.AfterMode2Alteration(1, new AffixCheckResult { HasExclude = true }, on),
+            "排除命中仍跳过并继续改造，不浪费增幅石");
+        Equal(FlowRoute.Complete,
+            CraftDecisions.AfterMode2Alteration(2, new AffixCheckResult { PrimaryHits = 1, SecondaryHits = 1 }, on),
+            "两条词缀达标仍直接终检，开关不改变多词缀路径");
+        Equal(FlowRoute.Repeat,
+            CraftDecisions.AfterMode2Alteration(2, new AffixCheckResult(), on),
+            "两条词缀未达标仍继续改造");
+        Equal(FlowRoute.Stop,
+            CraftDecisions.AfterMode2Alteration(3, new AffixCheckResult(), on),
+            "三条词缀仍停止，开关不放宽上限");
+        Require(onSnapshot.AugmentOnSingleMiss, "快照须保留开启状态");
+    }
+
+    public static void Mode2AugmentOnSingleMissLoopTriesAugmentation()
+    {
+        var rules = Rules();
+        rules.AugmentOnSingleMiss = true;
+        // RunAsync 只负责改造阶段：一条词缀无命中应立即返回增幅，而不是继续改造。
+        var queue = new Queue<Mode2AlterationStep>(new[]
+        {
+            Step(rules, "普通词缀"),
+        });
+        var continues = 0;
+        var outcome = Mode2AlterationLoop.RunAsync(rules, _ =>
+            Task.FromResult(queue.Dequeue()),
+            _ => continues++, CancellationToken.None).GetAwaiter().GetResult();
+        Equal(FlowRoute.Next(Currency.Augmentation), outcome.Decision, "一条词缀无命中应离开改造阶段去增幅");
+        Equal(0, continues, "一条词缀无命中不应被当作继续改造");
+        Require(queue.Count == 0, "改造阶段应只消费这一次结果");
+    }
+
+    public static void Mode2AugmentOnSingleMissDefaultStillRepeats()
+    {
+        var rules = Rules();
+        var queue = new Queue<Mode2AlterationStep>(new[]
+        {
+            Step(rules, "普通词缀"),
+            Step(rules, "普通词缀"),
+            Step(rules, "目标甲"),
+        });
+        var continues = 0;
+        var outcome = Mode2AlterationLoop.RunAsync(rules, _ => Task.FromResult(queue.Dequeue()),
+            _ => continues++, CancellationToken.None).GetAwaiter().GetResult();
+        Equal(FlowRoute.Next(Currency.Augmentation), outcome.Decision, "默认关闭时仍应等一条词缀命中后才增幅");
+        Equal(2, continues, "两条无命中或非命中改造应继续同一改造阶段");
+    }
+
     public static void Mode2PartialAndExcludedResultsStayInSamePhase()
     {
         var rules = Rules();

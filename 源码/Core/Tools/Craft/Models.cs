@@ -188,14 +188,22 @@ public static class CraftDecisions
     }
 
     /// <summary>
-    /// 保持原改造命中门槛：没有命中或排除命中继续；一词缀有命中去增幅，
-    /// 零词缀继续改造，两词缀直接终检。
+    /// 改造后判定。默认保持原命中门槛：一词缀有命中才去增幅，零词缀、无命中或排除命中继续改造，
+    /// 两词缀直接终检。<see cref="CraftRules.AugmentOnSingleMiss"/> 打开后，一词缀但无命中也先增幅试探一次，
+    /// 以便保留该词缀用更便宜的增幅石补出目标词缀（命中与排除仍维持原路径）。
     /// </summary>
     public static FlowRoute AfterMode2Alteration(
         int explicitAffixCount, AffixCheckResult result, CraftRules rules)
-        => FlowPolicies.AffixProgression(explicitAffixCount, result.TotalHits, result.HasExclude,
+    {
+        var route = FlowPolicies.AffixProgression(explicitAffixCount, result.TotalHits, result.HasExclude,
             result.MeetsFinalRules(rules), allowedCounts: count => count is >= 0 and <= 2, goalMin: 2, gate: null,
             singleHit: FlowRoute.Next(Currency.Augmentation), overflow: FlowRoute.Stop, onGoal: FlowRoute.Complete);
+        // 开关只补一条无命中时的增幅路径；其余（命中、排除、多词缀）走原 AffixProgression。
+        return rules.AugmentOnSingleMiss && explicitAffixCount == 1
+            && !result.HasExclude && result.TotalHits == 0
+            ? FlowRoute.Next(Currency.Augmentation)
+            : route;
+    }
 
     /// <summary>
     /// Mode 3 改造得到两条显式词缀但未达到魔法阶段阈值时，记录完整样本用于排查漏识别。
@@ -240,6 +248,12 @@ public sealed class CraftRules
     public List<AffixRule> SecondaryAffixes { get; } = [];
     public int SecondaryHitCount { get; set; }
     public List<AffixRule> ExcludeAffixes { get; } = [];
+
+    /// <summary>
+    /// 仅 Mode 2（改造＋增幅）生效。开启后，改造到恰好一条词缀但无命中时也先增幅试探一次，
+    /// 用更便宜的增幅石尝试补出目标词缀；关闭则按原逻辑继续改造（丢弃该词缀重新 roll）。
+    /// </summary>
+    public bool AugmentOnSingleMiss { get; set; }
     // 仅运行快照缓存目标；编辑规则始终使用当前字段。
     internal CraftGoal? ActiveGoal { get; private set; }
 
@@ -269,6 +283,7 @@ public sealed class CraftRules
             SingleCurrency = SingleCurrency,
             PrimaryHitCount = RequiredPrimaryHits,
             SecondaryHitCount = RequiredSecondaryHits,
+            AugmentOnSingleMiss = AugmentOnSingleMiss,
         };
         snapshot.PrimaryAffixes.AddRange(PrimaryAffixes.Select(rule => new AffixRule { Text = rule.Text }));
         snapshot.SecondaryAffixes.AddRange(SecondaryAffixes.Select(rule => new AffixRule { Text = rule.Text }));
