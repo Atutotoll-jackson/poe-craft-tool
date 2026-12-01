@@ -235,10 +235,6 @@ public partial class CraftPage : UserControl
             root.Visibility = visible.Contains(key) ? Visibility.Visible : Visibility.Collapsed;
         }
         Mode2Frame.Visibility = CurrentMode == CraftMode.AltAug ? Visibility.Visible : Visibility.Collapsed;
-        // 「一条无命中也增幅」仅对改造＋增幅子模式有意义，重铸＋点金不点增幅石。
-        AugmentOnSingleMissCheck.Visibility = CurrentMode == CraftMode.AltAug && !_tool.Mode2ScourAlch
-            ? Visibility.Visible
-            : Visibility.Collapsed;
         Mode3Frame.Visibility = CurrentMode == CraftMode.AltAugRegal ? Visibility.Visible : Visibility.Collapsed;
         SingleCurrencyFrame.Visibility = CurrentMode == CraftMode.Single ? Visibility.Visible : Visibility.Collapsed;
         Mode5Frame.Visibility = map ? Visibility.Visible : Visibility.Collapsed;
@@ -583,14 +579,6 @@ public partial class CraftPage : UserControl
     {
         if (!IsLoaded || _loadingState || CurrentMode == CraftMode.Map) return;
         _tool.Mode2ScourAlch = Mode2ScourAlch.IsChecked == true;
-        ApplyModeVisibility();
-        _dirty = true;
-        SynchronizeEditedRules();
-    }
-
-    private void AugmentOnSingleMiss_Changed(object sender, RoutedEventArgs e)
-    {
-        if (!IsLoaded || _loadingState || CurrentMode == CraftMode.Map) return;
         _dirty = true;
         SynchronizeEditedRules();
     }
@@ -1010,7 +998,6 @@ public partial class CraftPage : UserControl
             _tool.Rules.ExcludeAffixes.Clear();
             _tool.Rules.ExcludeAffixes.AddRange(_excludeTags.Select(t => new AffixRule { Text = t.Text }));
             _tool.Mode2ScourAlch = Mode2ScourAlch.IsChecked == true;
-            _tool.Rules.AugmentOnSingleMiss = AugmentOnSingleMissCheck.IsChecked == true;
         }
     }
 
@@ -1048,7 +1035,6 @@ public partial class CraftPage : UserControl
             Mode2AltAug.IsChecked = !_tool.Mode2ScourAlch;
             Mode2ScourAlch.IsChecked = _tool.Mode2ScourAlch;
             ExaltCheck.IsChecked = _tool.UseExalt;
-            AugmentOnSingleMissCheck.IsChecked = _tool.Rules.AugmentOnSingleMiss;
 
             switch (_tool.Rules.Mode)
             {

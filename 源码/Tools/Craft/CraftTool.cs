@@ -340,9 +340,8 @@ public sealed partial class CraftTool : ITool, ICoordinateProvider, IEnableableT
         SelectedSound = GetString(section, "selected_sound", SettingsDefaults.SelectedSound);
         Mode2ScourAlch = GetBool(section, "mode2_scour_alch", false);
         UseExalt = GetBool(section, "use_exalt", false);
-        Rules.AugmentOnSingleMiss = GetBool(section, "augment_on_single_miss", false);
         Diag.Log($"[设置] Craft 已加载: delay={DelayMs}, sound={SoundEnabled}, popup={PopupEnabled}, " +
-                 $"mode2ScourAlch={Mode2ScourAlch}, useExalt={UseExalt}, augmentOnSingleMiss={Rules.AugmentOnSingleMiss}");
+                 $"mode2ScourAlch={Mode2ScourAlch}, useExalt={UseExalt}");
     }
 
     public void SaveSettings(Utf8JsonWriter writer)
@@ -372,7 +371,6 @@ public sealed partial class CraftTool : ITool, ICoordinateProvider, IEnableableT
         ["selected_sound"] = SelectedSound,
         ["mode2_scour_alch"] = Mode2ScourAlch,
         ["use_exalt"] = UseExalt,
-        ["augment_on_single_miss"] = Rules.AugmentOnSingleMiss,
     };
 
     public IReadOnlyList<ConfigurationWarning> GetConfigurationWarnings()

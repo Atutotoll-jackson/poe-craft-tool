@@ -96,10 +96,6 @@
                                              IsChecked="True" Checked="Mode2Option_Changed" Margin="0,0,0,8"/>
                                 <RadioButton x:Name="Mode2ScourAlch" Content="重铸＋点金" GroupName="M2Sub" Style="{StaticResource ModeOptionSwitch}"
                                              Checked="Mode2Option_Changed"/>
-                                <ToggleButton x:Name="AugmentOnSingleMissCheck" Content="一条词缀无命中也增幅试探"
-                                              Style="{StaticResource ModeOptionSwitch}" Margin="0,8,0,0"
-                                              Checked="AugmentOnSingleMiss_Changed" Unchecked="AugmentOnSingleMiss_Changed"
-                                              ToolTip="仅「改造＋增幅」生效。开启后，改造到恰好一条词缀但无命中时也先增幅试探一次，用更便宜的增幅石尝试补出目标词缀；关闭则继续改造（丢弃该词缀重新随机）。"/>
                             </StackPanel>
                             <StackPanel x:Name="Mode3Frame" Visibility="Collapsed" Margin="0,8,0,14">
                                 <ToggleButton x:Name="ExaltCheck" Content="富豪后使用崇高石" Style="{StaticResource ModeOptionSwitch}"
