@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Windows;
@@ -9,10 +9,10 @@ namespace ShiKe.Tools.Craft;
 internal sealed record CraftRunRequest(int Id, CraftRules Rules, IReadOnlyDictionary<string, Point> Coordinates,
     int DelayMs, bool SoundEnabled, bool PopupEnabled, string SelectedSound, int ExhaustionThreshold,
     bool Mode2ScourAlch, bool UseExalt, ParsedHotkey? StopKey,
-    CancellationToken EmergencyToken, CancellationTokenSource Cancellation);
+    CancellationToken EmergencyToken, CancellationTokenSource Cancellation, CraftInputWindow? BatchWindow = null, bool StashMaps = false);
 
 /// <summary>一次洗装的配置快照、同步状态和各模式执行。由引擎串行认领和收尾。</summary>
-internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest request,
+internal sealed partial class CraftRun(ICraftEnvironment environment, CraftRunRequest request,
     Action<CraftRun, string, bool> statusUpdated, Action<CraftRun, CancellationToken> completed,
     Action<Mode3DiagnosticSample> recordMode3Miss)
 {
@@ -20,16 +20,19 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
     private const string CorruptedItemMessage = "物品已污染，无法重塑词缀。";
     private static readonly CraftTimingProfile Timing = CraftTimingProfile.Default;
     private readonly ICraftEnvironment _environment = environment;
+    private readonly CraftInputWindow? _batchInput = request.BatchWindow;
     private readonly CraftCopyPreference? _copyPreference = request.Rules.Mode is
         CraftMode.Single or CraftMode.AltAug or CraftMode.AltAugRegal or CraftMode.Map ? new CraftCopyPreference() : null;
     private string? _activeCurrency;
     private Point _activeCurrencyCoordinate;
     private int _consecutiveZeroAffixAlterations;
 
-    private sealed record CraftStep(string Label, string? Currency, CraftCurrencyOperation Operation, string CopySlot,
+    private sealed record CraftStep(string Label, string? Currency, CraftCurrencyOperation Operation, string CopySlot, Point CopyPoint,
         Func<CraftInputWindow, CancellationToken, Task> Click,
         Func<CraftInputWindow, CancellationToken, Task>? Reselect,
         Func<CraftItemSnapshot, bool>? PreserveMatch = null);
+
+    private readonly record struct CopyAttempt(string? Text, bool HasNewData);
 
     private readonly record struct CraftRecheck(CraftItemSnapshot? Item, bool Changed, string? Issue = null,
         string? ReasonCode = null, CraftTransitionCheck? TransitionFailure = null)
@@ -56,6 +59,7 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
         changeTimeoutMs = CraftStateSync.CalculateChangeTimeoutMs(Request.DelayMs),
         exhaustionThreshold = Request.ExhaustionThreshold, mousePressMs = 20, currencySelectionWaitMs = 200,
         mode2ScourAlch = Request.Mode2ScourAlch, useExalt = Request.UseExalt,
+        batchMaps = _batchInput is not null, stashMaps = Request.StashMaps,
         mode2AltShortcut = Request.Rules.Mode == CraftMode.AltAug,
         mode2AltSettleMs = CraftAltClick.ModifierSettleMs,
         copyShortcut = "Ctrl+C",
@@ -73,7 +77,7 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
             CraftMode.AltAug => Request.Mode2ScourAlch ? Mode2ScourAlchAsync(token) : Mode2Async(token),
             CraftMode.AltAugRegal => Mode3Async(token),
             CraftMode.Harvest => HarvestAsync(token),
-            CraftMode.Map => MapAsync(token),
+            CraftMode.Map => _batchInput is { } batchWindow ? MapBatchAsync(batchWindow, token) : MapAsync(token),
             _ => Task.CompletedTask,
         };
     }
@@ -84,7 +88,7 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
     {
         token.ThrowIfCancellationRequested();
         if (_environment.IsTargetForeground(window)) return;
-        if (window is { Recovery: true }) throw new InputSimulationException(CraftInputWindow.LostForegroundMessage);
+        if (window is { StopOnForegroundLoss: true }) throw new InputSimulationException(CraftInputWindow.LostForegroundMessage);
         ReportStatus($"⏳ 等待切换至游戏窗口（{_environment.TargetProcess}）...");
         Measurement.PauseForeground();
         ForegroundWaitResult wait;
@@ -111,6 +115,7 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
     /// </summary>
     private async Task SelectCurrencyAsync(string currency, Point coordinate, CancellationToken token, CraftInputWindow? window = null)
     {
+        window ??= _batchInput;
         await AwaitForegroundAsync(token, window);
         await _environment.ReleaseAllKeysAsync(token);
         _environment.Log($"[引擎] 选择通货开始: {currency} ({coordinate.X},{coordinate.Y})");
@@ -122,7 +127,7 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
     }
 
     // 所有模式的复制尝试共用同一退避与预算。调用方负责判断何时接受物品或提前停止。
-    private async IAsyncEnumerable<(string? Text, bool AlternatePending)> CopyAttemptsAsync(string slot,
+    private async IAsyncEnumerable<(string? Text, bool AlternatePending)> CopyAttemptsAsync(Point point,
         Stopwatch stopwatch, int timeoutMs, int firstWaitMs, bool isBaseline, [EnumeratorCancellation] CancellationToken token,
         CraftInputWindow? window = null, Func<bool>? requireSequence = null)
     {
@@ -131,24 +136,24 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
         while (stopwatch.ElapsedMilliseconds < timeoutMs)
         {
             token.ThrowIfCancellationRequested();
-            var text = await TryCopyClipboardOnceAsync(slot, isBaseline, token, window, requireSequence?.Invoke() == true);
-            yield return (text, _copyPreference?.IsTryingAlternate(_environment.IsShiftHeld, isBaseline) == true);
+            var attempt = await TryCopyClipboardOnceAsync(point, isBaseline, token, window, requireSequence?.Invoke() == true);
+            yield return (attempt.Text, _copyPreference?.IsTryingAlternate(_environment.IsShiftHeld, isBaseline) == true);
             if (stopwatch.ElapsedMilliseconds >= timeoutMs) yield break;
             await Task.Delay(CraftStateSync.RetryBackoffMs, token);
         }
     }
 
-    private async Task<string?> TryCopyClipboardOnceAsync(string slot, bool isBaseline, CancellationToken token,
-        CraftInputWindow? window, bool requireSequence)
+    private async Task<CopyAttempt> TryCopyClipboardOnceAsync(Point point, bool isBaseline, CancellationToken token,
+        CraftInputWindow? window, bool requireSequence, bool requireClipboard = false)
     {
         await AwaitForegroundAsync(token, window);
         Measurement.CopyAttempt();
-        var item = Request.Coordinates[slot];
-        await _environment.MoveToAsync((int)item.X, (int)item.Y, Timing.ItemMovementMs, token, window);
+        await _environment.MoveToAsync((int)point.X, (int)point.Y, Timing.ItemMovementMs, token, window);
         if (!_environment.TryClearClipboard(token))
         {
             Measurement.EmptyCopy();
-            return null;
+            if (requireClipboard) throw new CraftRunException("无法清空剪贴板。请检查是否有其他程序占用剪贴板。");
+            return default;
         }
 
         var copyPreference = _copyPreference;
@@ -166,7 +171,8 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
         {
             _environment.Log("[剪贴板] 发键前无法读取剪贴板写入序号，本次未发送复制快捷键");
             Measurement.EmptyCopy();
-            return null;
+            if (requireClipboard) throw new CraftRunException("无法读取剪贴板写入序号，未能复制当前格。");
+            return default;
         }
         while (stopwatch.ElapsedMilliseconds < CraftStateSync.CopyAttemptTimeoutMs)
         {
@@ -183,17 +189,19 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
                 if (copyPreference?.RecordAttempt(receivedFreshItem: !withoutHeaders, shiftHeld,
                         isBaseline, receivedHeaderlessItem: withoutHeaders) == true)
                     _environment.Log($"[剪贴板] 本轮复制首选已切换至 {shortcut}");
-                return text;
+                return new(text, HasNewData: true);
             }
             await Task.Delay(Timing.ClipboardPollMs, token);
         }
 
         copyPreference?.RecordAttempt(receivedFreshItem: false, shiftHeld, isBaseline);
-        var sequenceInfo = !checkSequence
-            ? "" : $", seqBefore={sequenceBeforeCopy}, seqNow={_environment.ReadClipboardSequenceNumber()}";
+        var sequenceAfterCopy = checkSequence ? _environment.ReadClipboardSequenceNumber() : 0;
+        var sequenceInfo = !checkSequence ? "" : $", seqBefore={sequenceBeforeCopy}, seqNow={sequenceAfterCopy}";
         _environment.Log($"[剪贴板] 本次复制未收到物品文本: {stopwatch.ElapsedMilliseconds}ms, shortcut={shortcut}{sequenceInfo}");
         Measurement.EmptyCopy();
-        return null;
+        if (requireClipboard && sequenceAfterCopy == 0)
+            throw new CraftRunException("无法确认剪贴板写入序号，请核对复制是否可用。");
+        return new(null, sequenceAfterCopy != 0 && sequenceAfterCopy != sequenceBeforeCopy);
     }
 
     private Task<CraftItemSnapshot> CopyBaselineWithRetryAsync(string context, CancellationToken token)
@@ -210,7 +218,7 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
         var stopwatch = Stopwatch.StartNew();
         var attempts = 0;
         string? captured = null;
-        await foreach (var (text, alternatePending) in CopyAttemptsAsync(slot, stopwatch, timeoutMs, firstWaitMs: 0,
+        await foreach (var (text, alternatePending) in CopyAttemptsAsync(Request.Coordinates[slot], stopwatch, timeoutMs, firstWaitMs: 0,
                            isBaseline, token))
         {
             attempts++;
@@ -243,7 +251,9 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
                          $"total={stopwatch.ElapsedMilliseconds}ms, attempts={attempts}, budget={timeoutMs}ms");
         if (!isBaseline) Measurement.SyncFailed();
         throw isBaseline
-            ? new CraftRunException("无法读取物品信息。请检查录制坐标、复制快捷键冲突及运行权限。")
+            ? new CraftRunException(Request.Rules.Mode == CraftMode.Map
+                ? "未读到地图的物品信息。请核对地图坐标、复制快捷键和运行权限。"
+                : "无法读取物品信息。请检查录制坐标、复制快捷键冲突及运行权限。")
             : CreateRuntimeCopyFailure(slot);
     }
 
@@ -271,7 +281,7 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
 
         try
         {
-            await foreach (var (candidate, alternatePending) in CopyAttemptsAsync(step.CopySlot, stopwatch, timeoutMs,
+            await foreach (var (candidate, alternatePending) in CopyAttemptsAsync(step.CopyPoint, stopwatch, timeoutMs,
                                Timing.FirstWaitMs(Request.DelayMs), isBaseline: false, token, window, requireSequence))
             {
                 token.ThrowIfCancellationRequested();
@@ -293,8 +303,9 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
                     var after = observed.State;
                     var check = CraftStateSync.CheckTransition(step.Operation, before, after, changed, observed.Parsed);
                     var badHeader = IsAffixHeaderIssue(check.Reason);
-                    var corrupted = changed && observed.IsCorrupted;
-                    if (check.Accepted && !corrupted &&
+                    var mapError = Request.Rules.Mode == CraftMode.Map ? GetMapReadError(observed.Parsed) : null;
+                    var incompatible = mapError ?? (changed && observed.IsCorrupted ? "读到已污染物品" : null);
+                    if (check.Accepted && incompatible is null &&
                         (!badHeader || CanProceedWithoutExplicitAffixHeaders(step.Operation, observed, changed)))
                     {
                         if (badHeader)
@@ -317,13 +328,15 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
                         stopTrigger = CraftWindowStopTrigger.LegalUnchanged;
                         break;
                     }
-                    if (corrupted)
+                    if (incompatible is not null)
                     {
                         rejectedItem = observed;
                         transitionFailure = null;
-                        lastReason = "读到已污染物品";
+                        lastReason = incompatible;
                         stopTrigger = CraftWindowStopTrigger.IncompatibleItem;
                         acceptedWithoutHeaders = null;
+                        if (mapError is not null && alternatePending && !observed.IsCorrupted && !observed.Parsed.IsUnidentified)
+                            continue;
                         break;
                     }
                     if (badHeader)
@@ -417,7 +430,7 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
     private async Task<CraftItemSnapshot> ExecuteStepWithRecoveryAsync(CraftItemSnapshot baseline, CraftStep step,
         CancellationToken token)
     {
-        var window = new CraftInputWindow();
+        var window = _batchInput?.ForNextStep() ?? new CraftInputWindow();
         var firstClickNumber = UseCount + 1;
         var unchangedWindows = 0;
         var segmentStop = CraftStallStopTrigger.InputFailed;
@@ -476,7 +489,7 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
                     segmentStop = CraftStallStopTrigger.RecheckFailed;
                     _environment.Log($"[同步] {step.Label} 补点前复查失败: outcome=IncompatibleItem, reasonCode={issue.Code}, " +
                                      $"attempts=0, elapsed=0ms, reason={issue.Message}");
-                    throw CreateRecoveryItemFailure(step, baseline, issue.Code);
+                    throw CreateRecoveryItemFailure(step, baseline, issue.Code, issue.Message);
                 }
 
                 if (unchangedWindows == CraftStateSync.ReselectAtWindow)
@@ -518,12 +531,12 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
             {
                 var diagnosticStarted = Stopwatch.GetTimestamp();
                 await StopDiagnostics.CaptureAsync(_environment, Request, evidence.ClickNumber,
-                    step.Currency, step.Label, step.Operation, step.CopySlot, window, baseline,
+                    step.Currency, step.Label, step.Operation, step.CopySlot, step.CopyPoint, window, baseline,
                     evidence.Observation.Window, segmentStop, UseCount, evidence.Observation.Reason!, CreateItemSnapshot, token);
                 Measurement.ExcludeDiagnosticTime(Stopwatch.GetElapsedTime(diagnosticStarted).TotalMilliseconds);
             }
             token.ThrowIfCancellationRequested();
-            if (foregroundLost && window.Recovery)
+            if (foregroundLost && window.StopOnForegroundLoss)
                 throw new InputSimulationException(CraftInputWindow.LostForegroundMessage, error);
             throw;
         }
@@ -554,13 +567,15 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
 
         try
         {
-            var first = Check(await TryCopyClipboardOnceAsync(step.CopySlot, isBaseline: false, token, window, requireSequence: true));
+            var firstCopy = await TryCopyClipboardOnceAsync(step.CopyPoint, isBaseline: false, token, window, requireSequence: true);
+            var first = Check(firstCopy.Text);
             result = first;
             if (_copyPreference?.IsTryingAlternate(_environment.IsShiftHeld) == true)
             {
                 await Task.Delay(CraftStateSync.RetryBackoffMs, token);
                 attempts++;
-                var alternate = Check(await TryCopyClipboardOnceAsync(step.CopySlot, isBaseline: false, token, window, requireSequence: true));
+                var alternateCopy = await TryCopyClipboardOnceAsync(step.CopyPoint, isBaseline: false, token, window, requireSequence: true);
+                var alternate = Check(alternateCopy.Text);
                 // 备用键可以确认合格变化，但回读同文不能抵消此前观察到的异常或变化。
                 if ((alternate.Valid && alternate.Changed) || first.Item is null ||
                     (first.Valid && alternate.Item is not null && (!first.Changed || !alternate.Valid)))
@@ -628,7 +643,7 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
             var check = CraftStateSync.CheckTransition(step.Operation, baseline.State, result.Item.State, textChanged: true);
             return CreateTransitionFailure(baseline, step, check, result.Item, isRecheck: true);
         }
-        return CreateRecoveryItemFailure(step, result.Item, result.ReasonCode);
+        return CreateRecoveryItemFailure(step, result.Item, result.ReasonCode, result.Issue);
     }
 
     private void RequireRecoveryForeground(CraftInputWindow window, CancellationToken token)
@@ -639,8 +654,10 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
         token.ThrowIfCancellationRequested();
     }
 
-    private static (string Code, string Message)? RecoveryItemIssue(CraftStep step, CraftItemSnapshot item, bool beforeClick)
+    private (string Code, string Message)? RecoveryItemIssue(CraftStep step, CraftItemSnapshot item, bool beforeClick)
     {
+        if (Request.Rules.Mode == CraftMode.Map && GetMapReadError(item.Parsed) is { } mapError)
+            return ("MapReadError", mapError);
         if (item.IsCorrupted) return ("Corrupted", "当前物品已污染");
         var validRarity = step.Currency switch
         {
@@ -667,8 +684,13 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
         return DescribeCurrencyApplicability(currency, item.State.Rarity);
     }
 
-    private static CraftRunException CreateRecoveryItemFailure(CraftStep step, CraftItemSnapshot item, string? reasonCode)
-        => new(reasonCode == "Corrupted" ? CorruptedItemMessage : DescribeCurrencyApplicability(step.Currency!, item.State.Rarity));
+    private static CraftRunException CreateRecoveryItemFailure(CraftStep step, CraftItemSnapshot item, string? reasonCode, string? reason)
+        => new(reasonCode switch
+        {
+            "MapReadError" when reason is not null => reason,
+            "Corrupted" => CorruptedItemMessage,
+            _ => DescribeCurrencyApplicability(step.Currency!, item.State.Rarity),
+        });
 
     private static string DescribeCurrencyApplicability(string currency, ItemRarity rarity)
     {
@@ -685,8 +707,10 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
         return $"{Currency.Label(currency)}仅适用于{condition}。{actual}";
     }
 
-    private static CraftRunException CreateRuntimeCopyFailure(string slot)
+    private CraftRunException CreateRuntimeCopyFailure(string slot)
     {
+        if (Request.Rules.Mode == CraftMode.Map)
+            return new("物品读取失败。未读到新复制的地图文本，请核对地图坐标及复制快捷键。");
         var location = slot == CraftSlot.HarvestArea ? "工艺区域" : "物品位置";
         return new($"物品读取失败。请检查{location}及复制快捷键冲突。");
     }
@@ -698,6 +722,9 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
             return CreateRuntimeCopyFailure(step.CopySlot);
         if (window.Same == 1 && window.Different == 0)
             return new CraftRunException("点击后只读到 1 份有效物品文本，内容与点击前相同，无法确认结果。请检查复制快捷键是否冲突。");
+        if (Request.Rules.Mode == CraftMode.Map && observation.RejectedItem is { } map &&
+            GetMapReadError(map.Parsed) is { } mapError)
+            return new CraftRunException(mapError);
         if (observation.RejectedItem is { IsCorrupted: true })
             return new CraftRunException(CorruptedItemMessage);
         if (observation.TransitionFailure is { } failure)
@@ -820,15 +847,16 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
     }
 
     private CraftStep CurrencyStep(string currency, CraftCurrencyOperation operation, string? label = null,
-        string? pairedWith = null, Func<CraftItemSnapshot, bool>? preserveMatch = null)
+        string? pairedWith = null, Func<CraftItemSnapshot, bool>? preserveMatch = null, Point? mapTarget = null)
     {
-        var item = Request.Coordinates[CraftSlot.Item];
+        var item = mapTarget ?? Request.Coordinates[CraftSlot.Item];
+        var exactPosition = _batchInput is not null;
         var resident = pairedWith ?? currency;
         var currencyCoordinate = Request.Coordinates[resident];
-        return new(label ?? Currency.Label(currency), currency, operation, CraftSlot.Item,
+        return new(label ?? Currency.Label(currency), currency, operation, CraftSlot.Item, item,
             pairedWith is null
-                ? (window, token) => _environment.ShiftClickAsync((int)item.X, (int)item.Y, Timing.ItemMovementMs, token, window)
-                : (window, token) => _environment.ShiftAltClickAsync((int)item.X, (int)item.Y, Timing.ItemMovementMs, token, window),
+                ? (window, token) => _environment.ShiftClickAsync((int)item.X, (int)item.Y, Timing.ItemMovementMs, token, window, exactPosition)
+                : (window, token) => _environment.ShiftAltClickAsync((int)item.X, (int)item.Y, Timing.ItemMovementMs, token, window, exactPosition),
             async (window, token) =>
             {
                 await SelectCurrencyAsync(resident, currencyCoordinate, token, window);
@@ -857,7 +885,7 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
 
     private bool MeetsRareFinalRules(CraftItemSnapshot item) => item.State.Rarity == ItemRarity.Rare && MeetsFinalRules(item);
 
-    internal void ReportStatus(string text, bool force = false) => statusUpdated(this, text, force);
+    internal void ReportStatus(string text, bool force = false) => statusUpdated(this, WithBatchProgress(text), force);
 
     internal void OnSuccess(CancellationToken token) => completed(this, token);
 
@@ -930,7 +958,7 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
     {
         var bench = Request.Coordinates[CraftSlot.HarvestBench];
         var area = Request.Coordinates[CraftSlot.HarvestArea];
-        var craft = new CraftStep("庄园工艺", null, CraftCurrencyOperation.AnyChange, CraftSlot.HarvestArea,
+        var craft = new CraftStep("庄园工艺", null, CraftCurrencyOperation.AnyChange, CraftSlot.HarvestArea, area,
             (window, workToken) => ClickHarvestBenchAsync(bench, window, workToken), Reselect: null,
             PreserveMatch: MeetsFinalRules);
 
@@ -1104,41 +1132,67 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
     private static void RequireMapCurrency(CraftItemSnapshot item, string currency)
     {
         if (!CanUseMapCurrency(item, currency))
-            throw new CraftRunException($"该地图无法使用{Currency.Label(currency)}修改，请核对地图限制或切换策略。");
+            throw new CraftRunException($"该地图无法使用{Currency.Label(currency)}修改，请核对地图限制或切换策略。", itemIncompatible: true);
     }
 
     private static bool CanUseMapCurrency(CraftItemSnapshot item, string currency)
         => item.Parsed.AllowedCurrencies is null || item.Parsed.AllowedCurrencies.Contains(currency);
 
+    private static string? GetMapReadError(ItemParseResult parsed)
+    {
+        if (!parsed.IsMap)
+            return parsed.ItemClass.Length == 0
+                ? "读到了物品文本，但无法识别地图类别。请在地图上复制高级物品信息，并检查客户端文本补丁。"
+                : $"读到的物品类别为「{parsed.ItemClass}」。请放入地图并核对录制坐标。";
+        if (parsed.IsCorrupted) return "地图已腐化，无法修改";
+        if (parsed.IsUnidentified) return "请先鉴定地图";
+        if (parsed.Rarity == ItemRarity.Unknown)
+            return "已读取地图，但无法识别地图稀有度。洗地图仅适用于普通及稀有地图，请重新复制地图的高级物品信息。";
+        if (parsed.Rarity is not (ItemRarity.Normal or ItemRarity.Rare))
+            return "洗地图仅适用于普通及稀有地图，请先核对地图稀有度。";
+        if (parsed.UnreadableMapProperty is { } property)
+            return $"已读取地图，但无法识别「{property}」的数值。请检查客户端文本补丁，重新复制地图信息。";
+        if (parsed.AllowedCurrencies is { Count: 0 })
+            return "已读取地图，但无法确认可用通货。请重新复制完整地图信息，并核对地图的通货限制。";
+        if (parsed.Rarity == ItemRarity.Rare && parsed.ExplicitAffixCount == 0)
+            return "已读取稀有地图，但无法识别显式词缀。请手动复制高级物品信息，并核对复制快捷键和客户端文本补丁。";
+        return null;
+    }
+
     // ── Mode 5：洗地图；达标后补满，任何一次崇高破坏目标都按原策略回滚。──
+    private string MapStrategyLabel => Request.Rules.Map.Strategy == MapStrategy.AlchScourExalt
+        ? "点金+重铸+崇高" : "混沌+崇高";
+
     private async Task MapAsync(CancellationToken token)
     {
+        ReportStatus($"启动洗地图模式（{MapStrategyLabel}），正在检查地图…", force: true);
+        var item = await CopyBaselineWithRetryAsync("洗地图", token);
+        await WashMapAsync(item, Request.Coordinates[CraftSlot.Item], token);
+        OnSuccess(token);
+    }
+
+    private async Task WashMapAsync(CraftItemSnapshot item, Point target, CancellationToken token)
+    {
         var strategy = Request.Rules.Map.Strategy;
-        var strategyLabel = strategy == MapStrategy.AlchScourExalt ? "点金+重铸+崇高" : "混沌+崇高";
+        var strategyLabel = MapStrategyLabel;
         var goal = Request.Rules.ActiveGoal ?? Request.Rules.CreateGoal();
         var lastGoalLogTime = DateTime.MinValue;
-        ReportStatus($"启动洗地图模式（{strategyLabel}），正在检查地图…", force: true);
-        var item = await CopyBaselineWithRetryAsync("洗地图", token);
         var parsed = item.Parsed;
-        if (parsed.ItemClass != "地图") throw new CraftRunException("请放入地图");
-        if (parsed.IsCorrupted) throw new CraftRunException("地图已腐化，无法修改");
-        if (parsed.IsUnidentified) throw new CraftRunException("请先鉴定地图");
-        if (parsed.Rarity is not (ItemRarity.Normal or ItemRarity.Rare))
-            throw new CraftRunException("洗地图仅适用于普通及稀有地图，请先核对地图稀有度。");
+        if (GetMapReadError(parsed) is { } mapError) throw new CraftRunException(mapError, itemIncompatible: true);
         if ((strategy == MapStrategy.AlchScourExalt || parsed.Rarity == ItemRarity.Normal) &&
             !CanUseMapCurrency(item, Currency.Alchemy))
-            throw new CraftRunException("该地图只能使用混沌石修改，请切换策略");
+            throw new CraftRunException("该地图只能使用混沌石修改，请切换策略", itemIncompatible: true);
 
         if (strategy == MapStrategy.ChaosExalt && parsed.Rarity == ItemRarity.Normal)
         {
             RequireMapCurrency(item, Currency.Alchemy);
             await SelectCurrencyAsync(Currency.Alchemy, Request.Coordinates[Currency.Alchemy], token);
-            await _environment.HoldShiftAsync(token);
+            await _environment.HoldShiftAsync(token, _batchInput);
             try
             {
                 var baseline = item;
                 var alchemy = CurrencyStep(Currency.Alchemy, CraftCurrencyOperation.Alchemy,
-                    preserveMatch: current => goal.Meets(current.Parsed).Matched);
+                    preserveMatch: current => goal.Meets(current.Parsed).Matched, mapTarget: target);
                 item = await RunClicksUntilAsync(alchemy, item, current =>
                 {
                     // 执行层保护已有命中时返回原快照，沿用原来只点一次的出口。
@@ -1163,18 +1217,10 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
                     : await RunMapChaosAsync(item, goal, token);
             }
 
-            if (!Request.UseExalt || !CanUseMapCurrency(item, Currency.Exalted))
-            {
-                OnSuccess(token);
-                return;
-            }
+            if (!Request.UseExalt || !CanUseMapCurrency(item, Currency.Exalted)) return;
 
             item = await RunMapExaltFillAsync(item, goal, token);
-            if (goal.Meets(item.Parsed).Matched)
-            {
-                OnSuccess(token);
-                return;
-            }
+            if (goal.Meets(item.Parsed).Matched) return;
             matched = false;
         }
 
@@ -1186,15 +1232,15 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
             // 回滚先检查实际要用的重铸；禁止时沿用原提示，也不多开点金会话。
             if (current.Parsed.Rarity != ItemRarity.Normal) RequireMapCurrency(current, Currency.Scouring);
             var scouring = CurrencyStep(Currency.Scouring, CraftCurrencyOperation.Scouring, pairedWith: Currency.Alchemy,
-                preserveMatch: next => targetGoal.Meets(next.Parsed).Matched);
+                preserveMatch: next => targetGoal.Meets(next.Parsed).Matched, mapTarget: target);
             var alchemy = CurrencyStep(Currency.Alchemy, CraftCurrencyOperation.Alchemy,
-                preserveMatch: next => targetGoal.Meets(next.Parsed).Matched);
+                preserveMatch: next => targetGoal.Meets(next.Parsed).Matched, mapTarget: target);
             return await Mode2PairedCurrencyLoop.RunScouringAlchemyAsync(current.Parsed.Rarity,
                 async sessionToken =>
                 {
                     RequireMapCurrency(current, Currency.Alchemy);
                     await SelectCurrencyAsync(Currency.Alchemy, Request.Coordinates[Currency.Alchemy], sessionToken);
-                    await _environment.HoldShiftAsync(sessionToken);
+                    await _environment.HoldShiftAsync(sessionToken, _batchInput);
                 },
                 ReleaseShiftQuietlyAsync,
                 async sessionToken => current = await ClickMapStepAsync(scouring, current, sessionToken),
@@ -1212,11 +1258,11 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
         {
             RequireMapCurrency(current, Currency.Chaos);
             await SelectCurrencyAsync(Currency.Chaos, Request.Coordinates[Currency.Chaos], workToken);
-            await _environment.HoldShiftAsync(workToken);
+            await _environment.HoldShiftAsync(workToken, _batchInput);
             try
             {
                 var chaos = CurrencyStep(Currency.Chaos, CraftCurrencyOperation.AnyChange,
-                    preserveMatch: next => targetGoal.Meets(next.Parsed).Matched);
+                    preserveMatch: next => targetGoal.Meets(next.Parsed).Matched, mapTarget: target);
                 return await RunClicksUntilAsync(chaos, current, next =>
                 {
                     if (CheckGoal(next).Matched) return true;
@@ -1234,11 +1280,11 @@ internal sealed class CraftRun(ICraftEnvironment environment, CraftRunRequest re
         {
             if (current.Parsed.PrefixCount >= 3 && current.Parsed.SuffixCount >= 3) return current;
             await SelectCurrencyAsync(Currency.Exalted, Request.Coordinates[Currency.Exalted], workToken);
-            await _environment.HoldShiftAsync(workToken);
+            await _environment.HoldShiftAsync(workToken, _batchInput);
             try
             {
                 var exalt = CurrencyStep(Currency.Exalted, CraftCurrencyOperation.Exalted,
-                    preserveMatch: next => targetGoal.Meets(next.Parsed).Matched);
+                    preserveMatch: next => targetGoal.Meets(next.Parsed).Matched, mapTarget: target);
                 while ((current.Parsed.PrefixCount < 3 || current.Parsed.SuffixCount < 3) &&
                        CanUseMapCurrency(current, Currency.Exalted))
                 {

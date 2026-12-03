@@ -1,4 +1,4 @@
-using ShiKe.Tools.Craft;
+﻿using ShiKe.Tools.Craft;
 using ShiKe.Tools.Clicker;
 using ShiKe.Tools.KeyLoop;
 using ShiKe.Tools.Potion;
@@ -38,12 +38,15 @@ var tests = new (string Name, Action Run)[]
     ("B1 地图全局排除覆盖两组同时命中", MapGoalChecks.MapGoalGlobalExclusionsOverrideBothSuccessfulGroups),
     ("阶段2 地图缓存目标与完整判定等价", MapGoalChecks.MapFinalRulesMatchFullGoalsAcrossCachedAndLiveTargets),
     ("B1 地图启动按序零选币零点击停止", () => WithTempDirectory(MapFlowChecks.MapStartupStopsInOrderWithoutSelectingOrClicking)),
+    ("兼容 地图识别提示定位字段并阻止继续输入", () => WithTempDirectory(MapFlowChecks.MapReadFailuresExplainTheFieldAndStopFurtherInput)),
+    ("兼容 繁体带符号词缀地图达到前后缀上限即停", () => WithTempDirectory(MapFlowChecks.TraditionalDecoratedFullMapUsesSharedAffixCounts)),
     ("B1 梦魇点金及白图混沌策略启动拦截", () => WithTempDirectory(MapFlowChecks.MapNightmareRejectsAlchAndNormalChaosAtStartup)),
     ("B1 白图点金后连续崇高两次补满", () => WithTempDirectory(MapFlowChecks.MapAlchWhiteFillsTwoExalts)),
     ("B1 点金未达标严格重铸点金循环", () => WithTempDirectory(MapFlowChecks.MapAlchMissUsesOnlyScourAndAlch)),
     ("B1 点金策略首次崇高破坏目标回滚", () => WithTempDirectory(MapFlowChecks.MapAlchFirstExaltBreakRollsBack)),
     ("B1 点金策略第二次崇高破坏目标回滚", () => WithTempDirectory(MapFlowChecks.MapAlchSecondExaltBreakRollsBack)),
     ("B1 满六条地图跳过崇高", () => WithTempDirectory(MapFlowChecks.MapFullMapsSkipExaltForBothStrategies)),
+    ("地图崇高后新增仅限稀有后缀应确认第五条到第六条", () => WithTempDirectory(MapFlowChecks.MapExaltConfirmsAnAddedRareOnlySuffix)),
     ("B1 关闭崇高达标即完成", () => WithTempDirectory(MapFlowChecks.MapUseExaltFalseCompletesAtFourAffixes)),
     ("B1 混沌策略白图点金连续混沌再补满", () => WithTempDirectory(MapFlowChecks.MapChaosWhiteLoopsAndFillsWithoutScouring)),
     ("B1 混沌策略崇高破坏目标仅回混沌", () => WithTempDirectory(MapFlowChecks.MapChaosBrokenExaltAlwaysReturnsToChaos)),
@@ -57,9 +60,18 @@ var tests = new (string Name, Action Run)[]
     ("B1 崇高空读停止并提示手动取用", () => WithTempDirectory(MapFlowChecks.MapExaltEmptyReadStopsWithManualTakeHint)),
     ("B1 崇高转换被拒停止且不回滚", () => WithTempDirectory(MapFlowChecks.MapExaltRejectedTransitionStopsWithoutRollback)),
     ("B1 地图目标日志保留证据且不逐轮刷屏", () => WithTempDirectory(MapFlowChecks.MapGoalLogsContainEvidenceWithoutLoggingEveryMiss)),
+    ("整包洗地图坐标按行展开并区分单张", MapBatchChecks.BackpackUsesBothCornersAndKeepsSingleDefault),
+    ("整包洗地图逐格复用新快照和本格输入", () => WithTempDirectory(MapBatchChecks.ReadsAndWashesEachSlotInOrder)),
+    ("整包洗地图只存已完成地图并一次提示", () => WithTempDirectory(MapBatchChecks.StashesOnlyCompletedMaps)),
+    ("整包洗地图满词缀的特殊后缀地图跳过崇高并继续存仓", () => WithTempDirectory(MapBatchChecks.FullRareOnlyMapsStashWithoutExaltAndContinue)),
+    ("整包洗地图存仓或通货结果不明即停止", () => WithTempDirectory(MapBatchChecks.StopsWhenTransferOrCurrencyResultIsUnconfirmed)),
+    ("整包洗地图校验启动窗口、存仓前台与剪贴板", () => WithTempDirectory(MapBatchChecks.StopsOnLostForegroundOrBrokenClipboard)),
+    ("整包洗地图最后一格取消不误报且单张不存仓", () => WithTempDirectory(MapBatchChecks.LastSlotCancellationAndSingleModeDoNotStash)),
     ("Phase A 地图解析事实与属性隔离", ItemParsingChecks.MapProfileParsesFactsAndKeepsPropertiesOutOfAffixes),
     ("Phase A 地图英文数值与装备选档边界", ItemParsingChecks.MapEnglishDecimalsAndProfileBoundary),
-    ("A2 六份真实地图样本事实验收", ItemParsingChecks.MapRealSamplesParseExpectedFacts),
+    ("兼容 简繁英地图字段及通货限制", ItemParsingChecks.LocalizedMapFieldsAndRestrictionsShareFacts),
+    ("A2 十份真实地图样本事实验收", ItemParsingChecks.MapRealSamplesParseExpectedFacts),
+    ("地图仅限稀有后缀的名称和正文只能命中一次", ItemParsingChecks.RareOnlyMapSuffixMatchesAsOneAffix),
     ("A2 真实地图元数据隔离两种匹配视图", ItemParsingChecks.MapRealSamplesExcludeMetadataFromBothMatchViews),
     ("A2 真实地图元数据规则误命中回归", ItemParsingChecks.MapRealSamplesDoNotMatchMetadataRules),
     ("Phase A 装备解析和判定黄金差分", ItemParsingChecks.EquipmentParsingAndGoalsMatchBaseline),
@@ -96,6 +108,9 @@ var tests = new (string Name, Action Run)[]
     ("仅成功自动更新允许显示说明", ReleaseNotesChecks.DisplayGateRequiresCommittedAutomaticUpdate),
     ("更新说明真实显示后只提示一次", ReleaseNotesChecks.DisplayStatePreventsReentryAndConsumesOnlyRenderedWindow),
     ("更新说明并发请求只允许一个窗口", ReleaseNotesChecks.ConcurrentDisplayRequestsHaveOnlyOneWinner),
+    ("历史更新公告按三段版本号排序并保留正文", ReleaseNotesChecks.HistorySortsNumericallyAndPreservesBody),
+    ("历史更新公告拒绝非法版本、重复版本和无效正文", ReleaseNotesChecks.HistoryRejectsInvalidEntries),
+    ("历史更新公告要求当前版本及一致正文", ReleaseNotesChecks.HistoryRequiresCurrentVersionAndBody),
     ("当前程序包含有效的内置更新说明", () =>
     {
         if (string.IsNullOrWhiteSpace(ShiKe.Services.Updates.ReleaseNotesContent.Read()))
@@ -143,6 +158,7 @@ var tests = new (string Name, Action Run)[]
     ("繁体元数据不会造成主次或排除误命中", ItemParsingChecks.TraditionalMetadataIsFiltered),
     ("简繁英文显式词缀头准确计数", ItemParsingChecks.ExplicitHeadersAreCounted),
     ("星团珠宝符号词缀头准确计数", ItemParsingChecks.ClusterJewelSymbolicHeadersAreCounted),
+    ("兼容 装备星团地图共用简繁英词缀分类", ItemParsingChecks.AllItemClassesShareAffixParsingAcrossLanguages),
     ("非显式词缀头不能因包含前后缀字样被计数", ItemParsingChecks.OtherHeadersAreNotCounted),
     ("繁体词缀头正文和装备名不会重复命中", ItemParsingChecks.TraditionalAffixIsConsumedOnce),
     ("繁体物品剪贴板头通过读取门禁", ItemParsingChecks.TraditionalClipboardHeadersAreAccepted),

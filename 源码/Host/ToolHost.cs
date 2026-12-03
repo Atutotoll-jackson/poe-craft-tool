@@ -58,12 +58,14 @@ public sealed class ToolHost : IClickerEnvironment, IKeyLoopEnvironment, ICraftE
         => Input.MoveToAsync(x, y, settleMs, token, window);
     Task ICraftEnvironment.RightClickAsync(int x, int y, CancellationToken token, CraftInputWindow? window)
         => Input.RightClickAsync(x, y, token, window);
-    Task ICraftEnvironment.ShiftClickAsync(int x, int y, int settleMs, CancellationToken token, CraftInputWindow? window)
-        => Input.ShiftClickAsync(x, y, 0, settleMs, token, window);
-    Task ICraftEnvironment.ShiftAltClickAsync(int x, int y, int settleMs, CancellationToken token, CraftInputWindow? window)
-        => Input.ShiftAltClickAsync(x, y, 0, settleMs, token, window);
+    Task ICraftEnvironment.ShiftClickAsync(int x, int y, int settleMs, CancellationToken token, CraftInputWindow? window, bool exactPosition)
+        => Input.ShiftClickAsync(x, y, 0, settleMs, token, window, exactPosition);
+    Task ICraftEnvironment.ShiftAltClickAsync(int x, int y, int settleMs, CancellationToken token, CraftInputWindow? window, bool exactPosition)
+        => Input.ShiftAltClickAsync(x, y, 0, settleMs, token, window, exactPosition);
     Task ICraftEnvironment.ClickAtExactAsync(int x, int y, int settleMs, CancellationToken token, CraftInputWindow? window)
         => Input.ClickAtExactAsync(x, y, settleMs, token, window);
+    Task ICraftEnvironment.ControlClickAsync(int x, int y, int settleMs, CancellationToken token, CraftInputWindow window)
+        => Input.ControlClickAsync(x, y, settleMs, token, window);
     Task<uint> ICraftEnvironment.CopyItemTextAsync(int beforeMs, int afterMs, bool withAlt, bool captureClipboardSequence,
         CancellationToken token, CraftInputWindow? window)
         => Input.CopyItemTextAsync(beforeMs, afterMs, withAlt, captureClipboardSequence, token, window);
@@ -85,6 +87,23 @@ public sealed class ToolHost : IClickerEnvironment, IKeyLoopEnvironment, ICraftE
 
     /// <summary>背景流动速度；由 SettingsTool 从 host.gradient_speed 恢复。</summary>
     public int GradientSpeed { get; internal set; } = SettingsDefaults.GradientSpeed;
+
+    internal AdminStartupSettings AdminStartup { get; set; }
+
+    internal void SaveAdminStartup(AdminStartupSettings settings)
+    {
+        if (settings == AdminStartup) return;
+        Storage.UpdateSettings(root =>
+        {
+            if (root["host"] is not JsonObject section)
+            {
+                section = new JsonObject();
+                root["host"] = section;
+            }
+            AdminLaunchPolicy.WriteSettings(section, settings);
+        });
+        AdminStartup = settings;
+    }
 
     /// <summary>只更新外观字段；保存成功后再修改内存，避免失败时丢失原状态。</summary>
     internal void SaveGradientSpeed(int speed)
