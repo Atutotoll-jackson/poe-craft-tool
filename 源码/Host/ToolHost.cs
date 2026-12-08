@@ -38,7 +38,11 @@ public sealed class ToolHost : IClickerEnvironment, IKeyLoopEnvironment, ICraftE
     bool IClickerEnvironment.IsTargetForeground() => Foreground.IsTargetForeground();
     Task IClickerEnvironment.ClickAsync(ClickerMouseButton button, ClickerMouseModifier modifier, CancellationToken token)
         => Input.ModifierClickAsync(button, modifier, token);
-    void IClickerEnvironment.ReleaseMouseButtons() => Input.ReleaseMouseButtons();
+    void IClickerEnvironment.ReleaseMouseButtons()
+    {
+        Input.ReleaseMouseButtons();
+        Input.ReleaseHeldClickerModifier();
+    }
     bool IKeyLoopEnvironment.IsTargetForeground() => Foreground.IsTargetForeground();
     bool IKeyLoopEnvironment.IsSupportedKey(string key)
         => KeyCode.Parse(key) != 0 || MouseButtonKey.TryParse(key, out _);

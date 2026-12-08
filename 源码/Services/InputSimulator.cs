@@ -452,32 +452,81 @@ public sealed class InputSimulator
             "鼠标右键按下", "鼠标右键抬起", delayMs, token);
 
     /// <summary>
-    /// 连点器修饰键点击（Shift 或 Ctrl）：按下修饰键 → 稳定 0.08s → 普通左/右键 → finally 释放修饰键。
-    /// 修饰键与鼠标 down/up 间不可取消（防修饰键残留），与工艺 ControlClickAsync 对齐。
+    /// 连点器修饰键点击（Shift 或 Ctrl）：首次点击按下修饰键并保持按住，
+    /// 后续点击只发鼠标点击；运行停止/退出（token 取消或 release 钩子）才释放修饰键。
     /// </summary>
     public Task ModifierClickAsync(ClickerMouseButton button, ClickerMouseModifier modifier, CancellationToken token)
     {
         if (modifier is not ClickerMouseModifier.Shift and not ClickerMouseModifier.Control)
             return button == ClickerMouseButton.Left ? ClickAsync(0, token) : RightClickAsync(0, token);
-        return ModifierClickWithKeyAsync(button,
+        return StickyModifierClickAsync(button,
             modifier == ClickerMouseModifier.Shift ? KeyCode.Shift : KeyCode.Control,
             modifier == ClickerMouseModifier.Shift ? "Shift" : "Ctrl", token);
     }
 
-    private async Task ModifierClickWithKeyAsync(ClickerMouseButton button, ushort key, string keyName, CancellationToken token)
+    private readonly object _clickerModifierGate = new();
+    private ushort? _heldClickerModifier;
+    private long _clickerModifierEpoch;
+    private IDisposable? _clickerModifierRelease;
+
+    /// <summary>释放连点器当前保持的修饰键（停止/退出时由引擎钩子调用）。</summary>
+    public void ReleaseHeldClickerModifier()
     {
-        try
+        IDisposable? registration;
+        ushort key;
+        lock (_clickerModifierGate)
         {
-            PressKeyOrThrow(key, "连点修饰键按下");
-            await Task.Delay(80, token).ConfigureAwait(false);
-            if (button == ClickerMouseButton.Left)
-                await ClickAtCursorAsync(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-                    "鼠标左键按下", "鼠标左键抬起", 0, token).ConfigureAwait(false);
-            else
-                await ClickAtCursorAsync(MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-                    "鼠标右键按下", "鼠标右键抬起", 0, token).ConfigureAwait(false);
+            if (_heldClickerModifier is not { } heldKey) return;
+            key = heldKey;
+            _heldClickerModifier = null;
+            _clickerModifierEpoch++;
+            registration = _clickerModifierRelease;
+            _clickerModifierRelease = null;
         }
-        finally { ReleaseKeyOrThrow(key, "连点修饰键释放", keyName); }
+        registration?.Dispose();
+        try { ReleaseKeyOrThrow(key, "连点修饰键释放", key == KeyCode.Shift ? "Shift" : "Ctrl"); }
+        catch (Exception ex) { Diag.Log($"[输入] 连点修饰键释放失败: {ex.Message}"); }
+    }
+
+    private async Task StickyModifierClickAsync(ClickerMouseButton button, ushort key, string keyName, CancellationToken token)
+    {
+        long epoch;
+        bool first;
+        lock (_clickerModifierGate)
+        {
+            if (_heldClickerModifier is null)
+            {
+                PressKeyOrThrow(key, "连点修饰键按下");
+                _heldClickerModifier = key;
+                epoch = ++_clickerModifierEpoch;
+                first = true;
+            }
+            else { epoch = ++_clickerModifierEpoch; first = false; } // 复用保持键：递增 epoch 使旧 token 回调失效
+        }
+        if (first)
+        {
+            // 保底：即使引擎钩子未执行，token 取消（停止/紧急停止/退出）时也释放修饰键。
+            _clickerModifierRelease = token.Register(() =>
+            {
+                lock (_clickerModifierGate)
+                {
+                    if (_heldClickerModifier == key && _clickerModifierEpoch == epoch)
+                    {
+                        _heldClickerModifier = null;
+                        _clickerModifierEpoch++;
+                    }
+                }
+                try { ReleaseKeyOrThrow(key, "连点修饰键释放", keyName); }
+                catch (Exception ex) { Diag.Log($"[输入] 连点修饰键释放失败: {ex.Message}"); }
+            });
+        }
+        if (first) await Task.Delay(80, token).ConfigureAwait(false);
+        if (button == ClickerMouseButton.Left)
+            await ClickAtCursorAsync(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+                "鼠标左键按下", "鼠标左键抬起", 0, token).ConfigureAwait(false);
+        else
+            await ClickAtCursorAsync(MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
+                "鼠标右键按下", "鼠标右键抬起", 0, token).ConfigureAwait(false);
     }
 
     private async Task ClickAtCursorAsync(uint down, uint up, string pressDescription, string releaseDescription,
