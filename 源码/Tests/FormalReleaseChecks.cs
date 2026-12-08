@@ -8,8 +8,8 @@ internal static class FormalReleaseChecks
     {
         var expected = new Dictionary<string, string>
         {
-            // 洗地图的坐标栏支持单张／整包范围、背包角点及可选存仓。
-            ["Tools/Craft/CraftPage.xaml"] = "E42C8485D7C9669B93F7816CFFC7609FE4E4389ED27EEF39D3F96491BCDC52DE",
+            // 旧地图次池的说明与移除按钮默认折叠，显示条件另由真实页面回归验证。
+            ["Tools/Craft/CraftPage.xaml"] = "6F4E75F8B77838987965521B082A5DA27095504899EF9558358985DEA54859B3",
         };
         // 已确认的 XAML 布局和文字保持。架构重构允许 C# 实现变化：
         // 动态布局由 AppearanceChecks 的真实 WPF 检查保护，配置/运行由架构回归保护。

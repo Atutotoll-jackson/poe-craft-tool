@@ -2,6 +2,24 @@ using ShiKe.Tools.Craft;
 
 internal static class CraftLoopChecks
 {
+    public static void SnapshotComparisonPreservesOriginalTextEquivalence()
+    {
+        string[] breaks = ["", " ", "\t", "\n", "\r", "\r\n", "\n\r", "\r\r\n", "\n\n", "\u0085", "\u2028"];
+        var texts = breaks.SelectMany(first => breaks.Select(second => $" A{first}B{second}C\u3000"))
+            .Concat(["", "\r\n\t", "内 部", "内部", "a\vb", "a\nb", "\uFEFF 测", "测"]).ToArray();
+        string Normalize(string text) => text.Replace("\r\n", "\n").Replace('\r', '\n').Trim();
+        foreach (var previous in texts)
+        {
+            var snapshot = new CraftItemSnapshot(previous);
+            var baseline = Normalize(previous);
+            foreach (var candidate in texts)
+            {
+                var expected = !string.IsNullOrWhiteSpace(candidate) && baseline != Normalize(candidate);
+                Equal(expected, snapshot.HasChangedTo(candidate), "同文判定须逐字等价于原换行规范化");
+            }
+        }
+    }
+
     public static void Mode2DecisionMatrixKeepsContracts()
     {
         var rules = Rules();
@@ -233,8 +251,8 @@ internal static class CraftLoopChecks
             "其他通货不能走同文快速判定");
         Require(!CraftStateSync.CanAcceptUnchangedAlteration(CraftMode.AltAug, CraftCurrencyOperation.Augmentation, fractured),
             "增幅必须看到新词缀");
-        Require(!CraftStateSync.CanAcceptUnchangedAlteration(CraftMode.AltAugRegal, CraftCurrencyOperation.Alteration, fractured),
-            "Mode3 不使用 Mode1/2 的放行条件");
+        Require(CraftStateSync.CanAcceptUnchangedAlteration(CraftMode.AltAugRegal, CraftCurrencyOperation.Alteration, fractured),
+            "Mode3 的破碎蓝装改造同文也应进入复查");
 
         var ordinary = new CraftItemSnapshot(FracturedAmulet.Replace("破碎的 ", "", StringComparison.Ordinal)
             .Replace("分裂之物", "", StringComparison.Ordinal));

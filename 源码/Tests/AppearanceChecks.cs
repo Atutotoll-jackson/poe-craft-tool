@@ -18,7 +18,7 @@ using ShiKe.Tools.Potion;
 using ShiKe.Tools.Settings;
 
 // 实际创建 WPF 页面并走原选择/编辑/切页事件；不注册热键、不联网、不发送输入。
-internal static class AppearanceChecks
+internal static partial class AppearanceChecks
 {
     public static void Run()
     {
@@ -138,7 +138,9 @@ internal static class AppearanceChecks
             CheckModeOptionsLayout(page, window);
 
             var panels = new[] { "ModePanel", "CurrencyPanel", "RulesPanel" }.Select(name => Find<Border>(page, name)).ToArray();
-            Require(panels.All(panel => panel.Background is LinearGradientBrush { IsFrozen: false }), "面板应拥有独立可动画的画刷");
+            Require(panels.All(panel => panel.Background is LinearGradientBrush { IsFrozen: false }),
+                "面板应拥有独立可动画的画刷：" + string.Join(", ", panels.Select(panel =>
+                    $"{panel.Name}={panel.Background?.GetType().Name}, palette={FlowingGradient.GetPaletteBrush(panel) is not null}, loaded={panel.IsLoaded}")));
             Require(!ReferenceEquals(panels[0].Background, app.FindResource("ModePanelBackground")), "动画不能改变共享主题资源");
             window.Activate();
             Pump();
@@ -171,11 +173,17 @@ internal static class AppearanceChecks
                 Require((brush.StartPoint - fastBefore).Length > slowTravel * 1.2, "速度 5 应比速度 1 移动更快");
                 var visibleBefore = BackgroundPixels(panels[0]);
                 Snapshot(window, "T11-WPF-Flow-before.png");
-                Pump(1600);
-                var visibleAfter = BackgroundPixels(panels[0]);
+                var pixelChange = 0d;
+                // 渐变会往返，首尾可能处于近似位置，取观察窗内多个实际绘制帧。
+                for (var sample = 0; sample < 4; sample++)
+                {
+                    Pump(400);
+                    var visibleAfter = BackgroundPixels(panels[0]);
+                    var change = visibleBefore.Zip(visibleAfter, (left, right) => Math.Abs(left - right)).Average();
+                    pixelChange = Math.Max(pixelChange, change);
+                }
                 Snapshot(window, "T11-WPF-Flow-after.png");
-                var pixelChange = visibleBefore.Zip(visibleAfter, (left, right) => Math.Abs(left - right)).Average();
-                Console.WriteLine($"INFO T11 实际背景采样平均色阶变化={pixelChange:0.00}");
+                Console.WriteLine($"INFO T11 实际背景采样最大平均色阶变化={pixelChange:0.00}");
                 Require(pixelChange > 1, "流动必须改变实际渲染背景颜色，不能只有内部坐标变化");
                 speedSlider.Value = 2;
                 Pump();
@@ -342,12 +350,7 @@ internal static class AppearanceChecks
                 else CheckHeaderHint(smallPage, window);
             }
             nav.SelectedIndex = 0; Pump();
-            window.ApplyAds([new AdItem { Location = "top", Type = "text", Text = "测试推广一" },
-                             new AdItem { Location = "top", Type = "text", Text = "测试推广二" },
-                             new AdItem { Location = "bottom", Type = "text", Text = "测试推广三" }]);
-            Pump();
-            Require(Find<StackPanel>(window, "TopAdPanel").Children.Count == 2 && Find<Button>(window, "BottomAdButton").IsVisible,
-                    "广告区仍应承载多条 top 与一条 bottom 数据");
+            CheckAds(window);
             UiArchitectureChecks.CheckPages(page, craft, (ClickerPage)clicker.CreatePage(), clicker,
                 (KeyLoopPage)keyLoop.CreatePage(), keyLoop, host.Storage);
             ArchitectureBoundaryChecks.CheckDeclaredCount(window, registry, host);
@@ -358,6 +361,7 @@ internal static class AppearanceChecks
             ReleaseNotesHistoryWindowChecks.Check(window);
             ConfigurationReviewChecks.CheckCraftDelayPage(window);
             CraftMapPageChecks.CheckPages(page, craft, host, window);
+            CheckThemePicker(window, host, nav, page, panels);
             window.WindowState = WindowState.Minimized;
             Pump();
             Require(panels.All(panel => !FlowingGradient.IsAnimating(panel)), "最小化后应暂停动画");
@@ -411,13 +415,13 @@ internal static class AppearanceChecks
     {
         var transform = (TranslateTransform)((System.Windows.Shapes.Ellipse)toggle.Template.FindName("Thumb", toggle)).RenderTransform;
         var track = (Border)toggle.Template.FindName("Track", toggle);
+        var checkedTrack = (Border)toggle.Template.FindName("CheckedTrack", toggle);
         var expected = toggle.IsChecked == true ? 19 : 0;
-        var color = toggle.IsChecked == true ? Color.FromRgb(0x49, 0x90, 0xB1) : Color.FromRgb(0xB7, 0xC4, 0xCE);
-        var actualColor = ((SolidColorBrush)track.Background).Color;
-        // ColorAnimation 的 ScRGB 浮点值可能微有差异；比较实际显示的 ARGB 通道。
-        Require(Math.Abs(transform.X - expected) < .01 && actualColor.A == color.A && actualColor.R == color.R &&
-                actualColor.G == color.G && actualColor.B == color.B,
-                $"首个可见帧必须呈现保存状态：{toggle.Name}/{toggle.Content} checked={toggle.IsChecked}, X={transform.X:0.000}/{expected}, color={((SolidColorBrush)track.Background).Color}/{color}");
+        var expectedOpacity = toggle.IsChecked == true ? 1 : 0;
+        Require(track.Background is SolidColorBrush off && off.Color == ((SolidColorBrush)toggle.FindResource("SwitchTrackOff")).Color &&
+                checkedTrack.Background is SolidColorBrush on && on.Color == ((SolidColorBrush)toggle.FindResource("AccentBrush")).Color &&
+                Math.Abs(transform.X - expected) < .01 && Math.Abs(checkedTrack.Opacity - expectedOpacity) < .01,
+            $"首帧应呈现保存开关状态和当前配色：{toggle.Name}/{toggle.Content} X={transform.X:0.000}/{expected}, opacity={checkedTrack.Opacity:0.000}/{expectedOpacity}");
     }
 
     private static void CheckInteractiveSwitchAnimation()
@@ -429,13 +433,16 @@ internal static class AppearanceChecks
         {
             CheckFirstFrameSwitches(probe, probe.Show);
             double Offset() => ((TranslateTransform)((System.Windows.Shapes.Ellipse)toggle.Template.FindName("Thumb", toggle)).RenderTransform).X;
+            double TrackBlend() => ((Border)toggle.Template.FindName("CheckedTrack", toggle)).Opacity;
             toggle.IsChecked = false;
             Pump(60);
-            Require(Offset() is > 0 and < 19, $"手动关闭开关仍须有平滑过渡，实际位置={Offset():0.000}");
+            Require(Offset() is > 0 and < 19 && TrackBlend() is > 0 and < 1,
+                $"关闭开关应平滑移动并过渡轨道颜色，位置={Offset():0.000}，轨道={TrackBlend():0.000}");
             Pump(160); CheckSwitchPose(toggle);
             toggle.IsChecked = true;
             Pump(60);
-            Require(Offset() is > 0 and < 19, $"手动启用开关仍须有平滑过渡，实际位置={Offset():0.000}");
+            Require(Offset() is > 0 and < 19 && TrackBlend() is > 0 and < 1,
+                $"启用开关应平滑移动并过渡轨道颜色，位置={Offset():0.000}，轨道={TrackBlend():0.000}");
             Pump(160); CheckSwitchPose(toggle);
         }
         finally { probe.Close(); }
@@ -907,6 +914,44 @@ internal static class AppearanceChecks
         var trackCenter = track.TranslatePoint(new Point(track.ActualWidth / 2, track.ActualHeight / 2), toggle);
         Require(toggle.InputHitTest(trackCenter) is not null, "开关轨道必须可点击");
         Require(toggle.InputHitTest(new Point(2, toggle.ActualHeight / 2)) is null, "标签不能扩大开关点击范围");
+    }
+
+    private static void CheckAds(MainWindow window)
+    {
+        var legacy = new AdItem { Location = "top", Type = "text", Text = "旧文字广告" };
+        var styled = new AdItem
+        {
+            Location = "top", Type = "text", Text = "文字样式",
+            TextStyle = new AdTextStyle("Segoe UI", 18, 0xBE7224, true, true, true),
+        };
+        var banner = new AdItem
+        {
+            Location = "bottom", Type = "text", Text = "图片回退", ImageAlt = "图片说明",
+            ImageUrl = new Uri("https://open.cancanneed.top/ads/banner.png"), Link = "https://example.com/promo",
+        };
+        var hidden = new AdItem { Location = "bottom", Type = "text", Text = "下一条", ImageUrl = banner.ImageUrl };
+        var requests = window.ApplyAds([legacy, styled, banner, hidden]);
+        Pump();
+        var strip = Find<Border>(window, "AdBanner");
+        var stripHeight = strip.ActualHeight;
+        var panel = Find<StackPanel>(window, "TopAdPanel");
+        var right = Find<Button>(window, "BottomAdButton");
+        Require(panel.Children.Count == 2 && right.IsVisible && requests.SequenceEqual([banner]) &&
+                right.Content is TextBlock { Text: "图片回退" }, "先显示旧文字和回退文本，只请求可见的首条 bottom 图片");
+
+        var text = (TextBlock)((Button)panel.Children[1]).Content;
+        Require(text.FontFamily.Source == "Segoe UI" && text.FontSize == 18 && text.FontWeight == FontWeights.Bold &&
+                text.FontStyle == FontStyles.Italic && text.TextDecorations == TextDecorations.Underline &&
+                text.Foreground is SolidColorBrush brush && brush.Color == Color.FromRgb(0xBE, 0x72, 0x24),
+            "字体、颜色、加粗、斜体和下划线应应用到文字");
+
+        var source = BitmapSource.Create(600, 150, 96, 96, PixelFormats.Gray8, null, new byte[600 * 150], 600);
+        window.ApplyAdImage(banner, source);
+        Pump();
+        Require(right.Content is Image image && image.Source == source && image.Stretch == Stretch.Uniform &&
+                image.ActualHeight > 0 && image.ActualHeight <= 36 && right.ActualWidth <= 300 &&
+                Equals(right.ToolTip, "图片说明") && Equals(right.Tag, banner.Link) && strip.ActualHeight == stripHeight,
+            "最小窗宽下应等比显示图片，保留说明和链接");
     }
 
     private static T Find<T>(FrameworkElement root, string name) where T : FrameworkElement

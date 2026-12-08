@@ -15,8 +15,18 @@ using System.Text;
 // 重定向日志与控制台使用同一编码，不能由 Windows 当前代码页决定中文用例名称。
 Console.OutputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
+if (args is ["--measure-performance", var outputPath])
+{
+    WithTempDirectory(directory => CraftPerformanceProbe.Run(outputPath, directory, RunInSta));
+    return 0;
+}
+
 var tests = new (string Name, Action Run)[]
 {
+    ("性能回归 剪贴板同文与旧规范化逐字等价", CraftLoopChecks.SnapshotComparisonPreservesOriginalTextEquivalence),
+    ("性能回归 显式词缀块边界与候选顺序", ItemParsingChecks.ExplicitBlockBoundariesKeepCandidateOrder),
+    ("性能回归 延后写报告保持停表时间与采样顺序", CraftRunChecks.DelayedReportKeepsStopTimeAndSampleOrder),
+    ("性能回归 清理期间连续撤销只认领最后一次启动", () => WithTempDirectory(CraftAuditFixChecks.WakeCoalescesPendingRequestsDuringCleanup)),
     ("B1 地图模式登记与策略快照兼容旧编号", MapGoalChecks.MapRegistrationAndSnapshotKeepLegacyModeValues),
     ("B1 地图预设策略往返与旧预设默认值", MapGoalChecks.MapPresetRoundTripsStrategiesAndDefaultsLegacy),
     ("B1 地图预设拒绝非法策略字段", MapGoalChecks.MapPresetRejectsInvalidStrategyFields),
@@ -51,6 +61,7 @@ var tests = new (string Name, Action Run)[]
     ("B1 混沌策略白图点金连续混沌再补满", () => WithTempDirectory(MapFlowChecks.MapChaosWhiteLoopsAndFillsWithoutScouring)),
     ("B1 混沌策略崇高破坏目标仅回混沌", () => WithTempDirectory(MapFlowChecks.MapChaosBrokenExaltAlwaysReturnsToChaos)),
     ("B1 梦魇混沌达标不点崇高", () => WithTempDirectory(MapFlowChecks.MapNightmareChaosCompletesWithoutAnyExalt)),
+    ("B1 新版梦魇尾注继续按原通货许可洗图", () => WithTempDirectory(MapFlowChecks.MapNewNightmareRestrictionKeepsCurrencyRules)),
     ("B1 地图流程使用分组目标和属性缺失语义", () => WithTempDirectory(MapFlowChecks.MapGroupedGoalsAndMissingPropertiesControlFlow)),
     ("B1 地图首组词缀目标达标即停", () => WithTempDirectory(MapFlowChecks.MapFirstGroupAffixGoalStopsAfterAlch)),
     ("B1 装备排除不影响地图", () => WithTempDirectory(MapFlowChecks.MapIgnoresEquipmentExclusions)),
@@ -60,17 +71,20 @@ var tests = new (string Name, Action Run)[]
     ("B1 崇高空读停止并提示手动取用", () => WithTempDirectory(MapFlowChecks.MapExaltEmptyReadStopsWithManualTakeHint)),
     ("B1 崇高转换被拒停止且不回滚", () => WithTempDirectory(MapFlowChecks.MapExaltRejectedTransitionStopsWithoutRollback)),
     ("B1 地图目标日志保留证据且不逐轮刷屏", () => WithTempDirectory(MapFlowChecks.MapGoalLogsContainEvidenceWithoutLoggingEveryMiss)),
-    ("整包洗地图坐标按行展开并区分单张", MapBatchChecks.BackpackUsesBothCornersAndKeepsSingleDefault),
+    ("整包洗地图坐标按列展开并区分单张", MapBatchChecks.BackpackUsesBothCornersAndKeepsSingleDefault),
     ("整包洗地图逐格复用新快照和本格输入", () => WithTempDirectory(MapBatchChecks.ReadsAndWashesEachSlotInOrder)),
     ("整包洗地图只存已完成地图并一次提示", () => WithTempDirectory(MapBatchChecks.StashesOnlyCompletedMaps)),
     ("整包洗地图满词缀的特殊后缀地图跳过崇高并继续存仓", () => WithTempDirectory(MapBatchChecks.FullRareOnlyMapsStashWithoutExaltAndContinue)),
+    ("整包洗地图遇到新版通货尾注按底材判定并继续扫描", () => WithTempDirectory(MapBatchChecks.GenericCurrencyRestrictionSkipsUnknownBaseAndContinuesToNightmare)),
     ("整包洗地图存仓或通货结果不明即停止", () => WithTempDirectory(MapBatchChecks.StopsWhenTransferOrCurrencyResultIsUnconfirmed)),
     ("整包洗地图校验启动窗口、存仓前台与剪贴板", () => WithTempDirectory(MapBatchChecks.StopsOnLostForegroundOrBrokenClipboard)),
     ("整包洗地图最后一格取消不误报且单张不存仓", () => WithTempDirectory(MapBatchChecks.LastSlotCancellationAndSingleModeDoNotStash)),
     ("Phase A 地图解析事实与属性隔离", ItemParsingChecks.MapProfileParsesFactsAndKeepsPropertiesOutOfAffixes),
     ("Phase A 地图英文数值与装备选档边界", ItemParsingChecks.MapEnglishDecimalsAndProfileBoundary),
     ("兼容 简繁英地图字段及通货限制", ItemParsingChecks.LocalizedMapFieldsAndRestrictionsShareFacts),
-    ("A2 十份真实地图样本事实验收", ItemParsingChecks.MapRealSamplesParseExpectedFacts),
+    ("A2 十一份真实地图样本事实验收", ItemParsingChecks.MapRealSamplesParseExpectedFacts),
+    ("A2 新版梦魇通货尾注与旧版显式名单兼容", ItemParsingChecks.MapGenericCurrencyRestrictionUsesNightmareBaseAndRespectsExplicitList),
+    ("A2 梦魇底材头部兼容简繁英客户端", ItemParsingChecks.MapNightmareHeaderWorksAcrossClientLanguages),
     ("地图仅限稀有后缀的名称和正文只能命中一次", ItemParsingChecks.RareOnlyMapSuffixMatchesAsOneAffix),
     ("A2 真实地图元数据隔离两种匹配视图", ItemParsingChecks.MapRealSamplesExcludeMetadataFromBothMatchViews),
     ("A2 真实地图元数据规则误命中回归", ItemParsingChecks.MapRealSamplesDoNotMatchMetadataRules),
@@ -133,9 +147,9 @@ var tests = new (string Name, Action Run)[]
     ("批量日志保留并发顺序UTF8且释放文件", DiagnosticPerformanceChecks.ConcurrentBatchesPreserveOrderUtf8AndReleaseFile),
     ("短暂日志背压保留顺序且停止能唤醒等待者", DiagnosticPerformanceChecks.TransientCapacityWaitPreservesLinesAndShutdownWakesProducer),
     ("慢盘满队列限时丢弃并记录恢复摘要", DiagnosticPerformanceChecks.StalledWriterBoundsProducerWaitAndCountsDrops),
-    ("日志截断阈值和前后顺序保持", DiagnosticPerformanceChecks.ClearCommandUsesOriginalThresholdAndOrderedBarrier),
+    ("日志写入轮转并只保留上一份", DiagnosticPerformanceChecks.WriteRotatesAtThresholdAndKeepsOnlyPreviousLog),
     ("日志文件失败计数且后续写入可恢复", DiagnosticPerformanceChecks.FileFailureIsCountedAndLaterWritesRecover),
-    ("日志只读占用导致截断失败后可恢复", DiagnosticPerformanceChecks.ClearFailureFromLockOrReadOnlyCanRecover),
+    ("日志只读占用导致轮转失败后可恢复", DiagnosticPerformanceChecks.ClearFailureFromLockOrReadOnlyCanRecover),
     ("日志关闭排空且不重新启动", DiagnosticPerformanceChecks.ShutdownDrainsAndNeverRestarts),
     ("日志刷新超时不丢后续队列", DiagnosticPerformanceChecks.FlushTimeoutRetainsNormalQueuedMessages),
     ("未使用日志时关闭不创建文件或线程", DiagnosticPerformanceChecks.UnusedOwnerDoesNotCreateWorkerOrFiles),
@@ -314,6 +328,7 @@ var tests = new (string Name, Action Run)[]
     ("仅转换确认和取消点击不计为完成匹配", CraftRunChecks.TransitionOnlyAndCancelledClicksDoNotBecomeMatchedCycles),
     ("测速保留最近原文和独立计时样本", CraftRunChecks.TraceRetainsLatestItemAndSeparateTimingSamples),
     ("测速报告真实保存且写入失败不妨碍停止", CraftRunChecks.ReportsAreSavedAndWriteFailureDoesNotThrow),
+    ("运行报告轮转保留十份且重试被占用旧文件", () => WithTempDirectory(CraftRunChecks.ReportsKeepNewestAndRetryLockedFiles)),
     ("Mode3 蜕变产物进入魔法阶段判定", Mode3TransmutationDecisionMatrix),
     ("Mode3 增幅达标后必须进入富豪", Mode3AugmentationAlwaysProceedsToRegal),
     ("Mode3 启动稀有度判定矩阵", Mode3StartDecisionMatrix),
@@ -362,9 +377,17 @@ var tests = new (string Name, Action Run)[]
     ("权限提示状态持久化且只提示一次", () => WithTempDirectory(AdminLaunchChecks.PromptStatePersistsOnce)),
     ("零词缀路径保留稀有度、污染和严格通货门禁", () => WithTempDirectory(CraftFlowChecks.MagicZeroKeepsStrictCurrencyGates)),
     ("词缀证据基线和 Shift 下无头触发备用复制", () => WithTempDirectory(CraftFlowChecks.HeaderlessCopyRetriesWithAlternateAndKeepsCurrencyOrder)),
+    ("复制证据：完整同文否决无头候选，迟到完整命中归原击", () => WithTempDirectory(CraftFlowChecks.FullCopyOverridesTentativeHit)),
+    ("复制证据：排除条件缺少完整文本时只读复查", () => WithTempDirectory(CraftFlowChecks.ExclusionsRequireVerifiableHit)),
+    ("复制证据：补点复查按完整文本决定下一击", () => WithTempDirectory(CraftFlowChecks.RecheckUsesFullCopy)),
     ("词缀证据报告保存原文前 2 KB 和全部头计数", () => WithTempDirectory(CraftFlowChecks.AffixStopReportStoresBoundedOriginalTextAndHeaderCounts)),
     ("破碎改造连续相同结果按实际点击统计", () => WithTempDirectory(CraftFlowChecks.FracturedReportCountsConsecutiveUnchangedClicks)),
     ("Mode3 完整洗装流程与后台诊断", () => WithTempDirectory(CraftFlowChecks.Mode3KeepsCurrencyOrderAndWritesMiss)),
+    ("Mode3 破碎重铸只变稀有度与富豪崇高后回蓝", () => WithTempDirectory(CraftFlowChecks.Mode3FracturedScouringReusesMagicBase)),
+    ("Mode3 破碎蓝装用已有词缀直接进富豪", () => WithTempDirectory(CraftFlowChecks.Mode3FracturedMagicUsesCurrentAffixes)),
+    ("Mode3 破碎改造与重铸复查接住晚到变化", () => WithTempDirectory(CraftFlowChecks.Mode3FracturedRechecksLateChanges)),
+    ("Mode3 破碎重铸拒绝锁词和剩余词缀异常", () => WithTempDirectory(CraftFlowChecks.Mode3FracturedScouringRejectsUnexpectedAffixes)),
+    ("Mode3 破碎启动检查锁词与普通底材蜕变坐标", () => WithTempDirectory(CraftFlowChecks.Mode3FracturedChecksBeforeSpendingCurrency)),
     ("Mode3 慢写盘时缓冲最新样本", () => WithTempDirectory(CraftFlowChecks.Mode3DiagnosticsBufferNewestSamples)),
     ("Mode3 诊断写入异常后继续处理后续样本", CraftFlowChecks.Mode3DiagnosticsContinuesAfterUnexpectedBatchFailure),
     ("单通货旧数量统一为主1次0且保留排除规则", SingleCurrencyUsesOnePrimaryHit),
@@ -459,6 +482,8 @@ var tests = new (string Name, Action Run)[]
     ("更新检查十秒期限覆盖响应体读取", NetworkTimeoutChecks.VersionCheckTimeoutCoversBodyRead),
     ("签到和广告网络请求仍限制五秒", NetworkTimeoutChecks.PingAndAdsKeepFiveSecondTimeout),
     ("广告跳过坏条目并保留其他内容", NetworkKeepsValidAds),
+    ("广告兼容旧文案并独立校验图片和字体样式", AdNetworkChecks.ReadsOptionalFieldsAndKeepsLegacyText),
+    ("广告图片支持两种格式并限制地址、体积和尺寸", AdNetworkChecks.LoadsFrozenImagesAndRejectsInvalidSources),
     ("网络故障和过大响应留日志且不强退", NetworkFailuresAreDiagnosable),
     ("应用取消终止网络请求且不当作故障", NetworkCancellationIsRespected),
     ("统计请求保留固定载荷和版本请求头", NetworkPingUsesFixedPayload),
@@ -1509,10 +1534,14 @@ static void SwitchStyleContainsMotionAnimation()
 {
     var root = FindProjectRoot();
     var theme = File.ReadAllText(Path.Combine(root, "Themes", "DefaultTheme.xaml"));
+    var animation = File.ReadAllText(Path.Combine(root, "Themes", "SwitchVisualStateManager.cs"));
     True(theme.Contains("ThumbTransform", StringComparison.Ordinal), "滑块圆点必须使用可动画位移");
-    True(theme.Contains("DoubleAnimation", StringComparison.Ordinal), "滑块必须包含位置动画");
-    True(theme.Contains("ColorAnimation", StringComparison.Ordinal), "滑块必须包含轨道颜色动画");
-    True(theme.Contains("CubicEase", StringComparison.Ordinal), "滑块移动必须使用缓动而非线性跳变");
+    True(animation.Contains("DoubleAnimation", StringComparison.Ordinal) &&
+         animation.Contains("TranslateTransform.XProperty", StringComparison.Ordinal), "滑块必须包含位置动画");
+    True(theme.Contains("CheckedTrack", StringComparison.Ordinal) &&
+         animation.Contains("UIElement.OpacityProperty", StringComparison.Ordinal), "轨道必须保留使用当前配色的动画过渡");
+    True(theme.Contains("CubicEase", StringComparison.Ordinal) &&
+         animation.Contains("EasingFunction", StringComparison.Ordinal), "滑块移动必须使用缓动而非线性跳变");
 }
 
 static void HotkeyRegistrationOverrideStaysTestOnly()
@@ -2286,8 +2315,11 @@ static void GradientSpeedSettingsRoundTrip()
                 settings.LoadSettings(JsonSerializer.SerializeToElement(stored["host"]));
                 Equal(speed, host.GradientSpeed, "重新加载必须恢复速度，不能重置成 2");
                 ToolSettingsPersistence.SaveSections(host.Storage, [settings]);
-                Equal(speed, host.Storage.LoadSettings()["host"]!["gradient_speed"]!.GetValue<int>(),
-                      "设置页/退出整节保存不能丢失速度");
+                var savedHost = host.Storage.LoadSettings()["host"]!.AsObject();
+                Equal(speed, savedHost["gradient_speed"]!.GetValue<int>(), "设置页/退出整节保存不能丢失速度");
+                True(savedHost.Select(field => field.Key).SequenceEqual(new[]
+                    { "target_process", "auto_detect_poe", "gradient_speed", "hotkeys", "admin_prompt_shown", "admin_launch_enabled" }),
+                    "旧淡彩配置整节保存保持原有字段及顺序");
                 // 恢复标记，继续检查下一次单项写入不会覆盖同节其他字段。
                 host.Storage.UpdateSettings(root => root["host"]!["host_marker"] = "保留");
             }

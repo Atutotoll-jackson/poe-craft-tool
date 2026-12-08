@@ -3,7 +3,6 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Media;
 using ShiKe.Host;
 using ShiKe.Services;
 using ShiKe.Presentation;
@@ -245,8 +244,16 @@ public partial class CraftPage : UserControl
         var single = CurrentMode == CraftMode.Single;
         SecondaryPoolSection.Visibility = single || map ? Visibility.Collapsed : Visibility.Visible;
         GoalGroupCard.BorderThickness = map ? new Thickness(1) : new Thickness(0);
-        GoalGroupCard.BorderBrush = map ? (Brush)FindResource("AccentBrush") : null;
-        GoalGroupCard.Background = map ? new SolidColorBrush(Color.FromArgb(12, 57, 127, 162)) : null;
+        if (map)
+        {
+            GoalGroupCard.SetResourceReference(Border.BorderBrushProperty, "AccentBrush");
+            GoalGroupCard.SetResourceReference(Border.BackgroundProperty, "MapGroupBackground");
+        }
+        else
+        {
+            GoalGroupCard.BorderBrush = null;
+            GoalGroupCard.Background = null;
+        }
         GoalGroupCard.Padding = map ? new Thickness(8) : new Thickness(0);
         SharedExcludeHint.Visibility = map ? Visibility.Visible : Visibility.Collapsed;
         // 庄园工艺的物品在工艺台界面内，与背包里的装备位置不是同一处，
@@ -299,10 +306,10 @@ public partial class CraftPage : UserControl
             UpdateCoordButton(previous, _tool.Coordinates.TryGetValue(previous, out var point) ? point : null);
         _host.Coordinates.StartRecording(new CoordinateSlot { SlotId = slotId, DisplayName = displayName });
         btn.Content = $"移动鼠标后按 {_host.CoordinateHotkey}...";
-        btn.Background = (Brush)FindResource("AccentSoft");
-        btn.BorderBrush = (Brush)FindResource("AccentBrush");
+        btn.SetResourceReference(Control.BackgroundProperty, "AccentSoft");
+        btn.SetResourceReference(Control.BorderBrushProperty, "AccentBrush");
         btn.BorderThickness = new Thickness(1.5);
-        btn.Foreground = (Brush)FindResource("AccentBrush");
+        btn.SetResourceReference(Control.ForegroundProperty, "AccentText");
         btn.FontWeight = FontWeights.Bold;
     }
 
@@ -344,20 +351,20 @@ public partial class CraftPage : UserControl
         if (pt is { } p)
         {
             coordBtn.Content = $"✓ ({p.X}, {p.Y})";
-            coordBtn.Background = (Brush)FindResource("CraftCoordinateBackground");
-            coordBtn.BorderBrush = (Brush)FindResource("CraftCoordinateBorder");
+            coordBtn.SetResourceReference(Control.BackgroundProperty, "CraftCoordinateBackground");
+            coordBtn.SetResourceReference(Control.BorderBrushProperty, "CraftCoordinateBorder");
             coordBtn.BorderThickness = new Thickness(1);
-            coordBtn.Foreground = (Brush)FindResource("CraftCoordinateForeground");
+            coordBtn.SetResourceReference(Control.ForegroundProperty, "CraftCoordinateForeground");
             coordBtn.FontWeight = FontWeights.Normal;
             clearBtn.Visibility = Visibility.Visible;
         }
         else
         {
             coordBtn.Content = "设定坐标";
-            coordBtn.Background = (Brush)FindResource("CardBackground");
-            coordBtn.BorderBrush = (Brush)FindResource("CardBorder");
+            coordBtn.SetResourceReference(Control.BackgroundProperty, "CardBackground");
+            coordBtn.SetResourceReference(Control.BorderBrushProperty, "CardBorder");
             coordBtn.BorderThickness = new Thickness(1);
-            coordBtn.Foreground = (Brush)FindResource("TextSecondary");
+            coordBtn.SetResourceReference(Control.ForegroundProperty, "TextSecondary");
             coordBtn.FontWeight = FontWeights.Normal;
             clearBtn.Visibility = Visibility.Collapsed;
         }
@@ -468,6 +475,8 @@ public partial class CraftPage : UserControl
             return "主词缀池";
         if (_secondaryTags.Any(tag => string.Equals(tag.Text.Trim(), text, StringComparison.Ordinal)))
             return "次级词缀池";
+        if (SelectedMapGroup?.SecondaryAffixes.Any(rule => rule.Text.Trim() == text) == true)
+            return "本组的旧版次词缀池";
         if (_excludeTags.Any(tag => string.Equals(tag.Text.Trim(), text, StringComparison.Ordinal)))
             return "排除词缀池";
         return null;
@@ -501,10 +510,10 @@ public partial class CraftPage : UserControl
         var root = new Border
         {
             Style = (Style)FindResource("CraftAffixTag"),
-            Background = (Brush)FindResource(resourcePrefix + "Background"),
-            BorderBrush = (Brush)FindResource(resourcePrefix + "Border"),
             Child = new StackPanel { Orientation = Orientation.Horizontal, Children = { label, removeBtn } },
         };
+        root.SetResourceReference(Border.BackgroundProperty, resourcePrefix + "Background");
+        root.SetResourceReference(Border.BorderBrushProperty, resourcePrefix + "Border");
 
         var tag = new AffixTagUi { Text = text, Root = root };
         target.Add(tag);
@@ -635,7 +644,10 @@ public partial class CraftPage : UserControl
         return CraftMode.AltAugRegal;
     }
 
-    // ── 地图目标组：共用主/次编辑器，排除池始终独立 ──
+    // ── 地图目标组：新组使用单池，旧组的次池只在明确移除时改变 ──
+
+    private GoalGroup? SelectedMapGroup => CurrentMode == CraftMode.Map
+        ? _tool.Rules.Map.Groups.ElementAtOrDefault(_selectedGoalGroup) : null;
 
     private void RefreshGoalGroupTabs()
     {
@@ -650,9 +662,9 @@ public partial class CraftPage : UserControl
             };
             if (index == _selectedGoalGroup)
             {
-                tab.Background = (Brush)FindResource("AccentSoft");
-                tab.BorderBrush = (Brush)FindResource("AccentBrush");
-                tab.Foreground = (Brush)FindResource("AccentBrush");
+                tab.SetResourceReference(Control.BackgroundProperty, "AccentSoft");
+                tab.SetResourceReference(Control.BorderBrushProperty, "AccentBrush");
+                tab.SetResourceReference(Control.ForegroundProperty, "AccentText");
             }
             tab.Click += (_, _) =>
             {
@@ -680,10 +692,8 @@ public partial class CraftPage : UserControl
             PrimaryInput.Clear();
             SecondaryInput.Clear();
             foreach (var rule in group.PrimaryAffixes) AddAffixTag("primary", rule.Text);
-            // 地图组只有一个词缀池；隐藏的次池既不编辑也不参与判定。
-            if (CurrentMode != CraftMode.Map)
-                foreach (var rule in group.SecondaryAffixes) AddAffixTag("secondary", rule.Text);
-            ApplyHitCounts(group.RequiredPrimaryHits, CurrentMode == CraftMode.Map ? 0 : group.RequiredSecondaryHits);
+            ApplyHitCounts(group.RequiredPrimaryHits, 0);
+            RefreshLegacyMapSecondary(group);
             _propertyTags.Clear();
             _propertyTags.AddRange(group.Properties.Select(property => new PropertyRequirement
                 { Key = property.Key, Min = property.Min, Max = property.Max }));
@@ -694,13 +704,30 @@ public partial class CraftPage : UserControl
         finally { _loadingState = wasLoading; }
     }
 
+    private void RefreshLegacyMapSecondary(GoalGroup group)
+    {
+        var hasLegacyPool = group.SecondaryAffixes.Count > 0 || group.RequiredSecondaryHits != 0;
+        LegacyMapSecondaryPanel.Visibility = hasLegacyPool ? Visibility.Visible : Visibility.Collapsed;
+        if (hasLegacyPool)
+            LegacyMapSecondaryText.Text = $"旧版次词缀池 · 至少命中 {group.RequiredSecondaryHits} 条\n" +
+                string.Join("、", group.SecondaryAffixes.Select(rule => rule.Text));
+    }
+
+    private void RemoveLegacyMapSecondaryButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedMapGroup is not { } group) return;
+        group.SecondaryAffixes.Clear();
+        group.RequiredSecondaryHits = 0;
+        RefreshLegacyMapSecondary(group);
+        _dirty = true;
+    }
+
     private void SaveSelectedGoalGroup()
     {
         if (!_mapUiReady || CurrentMode != CraftMode.Map) return;
         if (_tool.Rules.Map.Groups.Count == 0)
         {
-            if (_primaryTags.Count == 0 && _secondaryTags.Count == 0 && _propertyTags.Count == 0 &&
-                CurrentPrimaryHit == 0 && CurrentSecondaryHit == 0) return;
+            if (_primaryTags.Count == 0 && _propertyTags.Count == 0 && CurrentPrimaryHit == 0) return;
             _tool.Rules.Map.Groups.Add(new GoalGroup());
             _selectedGoalGroup = 0;
             RefreshGoalGroupTabs();
@@ -708,11 +735,7 @@ public partial class CraftPage : UserControl
         var group = _tool.Rules.Map.Groups[_selectedGoalGroup];
         group.PrimaryAffixes.Clear();
         group.PrimaryAffixes.AddRange(_primaryTags.Select(tag => new AffixRule { Text = tag.Text }));
-        group.SecondaryAffixes.Clear();
-        if (CurrentMode != CraftMode.Map)
-            group.SecondaryAffixes.AddRange(_secondaryTags.Select(tag => new AffixRule { Text = tag.Text }));
         group.RequiredPrimaryHits = CurrentPrimaryHit;
-        group.RequiredSecondaryHits = CurrentMode == CraftMode.Map ? 0 : CurrentSecondaryHit;
         group.Properties.Clear();
         group.Properties.AddRange(_propertyTags.Select(property => new PropertyRequirement
             { Key = property.Key, Min = property.Min, Max = property.Max }));
@@ -1107,6 +1130,7 @@ public partial class CraftPage : UserControl
             MapChaosRadio.IsChecked = _tool.Rules.Map.Strategy == MapStrategy.ChaosExalt;
 
             _mapUiReady = CurrentMode == CraftMode.Map;
+            LegacyMapSecondaryPanel.Visibility = Visibility.Collapsed;
             if (_mapUiReady)
             {
                 if (_tool.Rules.Map.Groups.Count > 0) LoadGoalGroup(0);

@@ -1,10 +1,7 @@
 using System.Diagnostics;
 using System.Text;
-using System.Text.Json;
 
 namespace ShiKe.Tools.Craft;
-
-internal sealed record CraftRunReport(string Text, string? Path);
 
 internal sealed record CraftRunSummary(
     double ElapsedMs, double ForegroundPauseMs, double ActiveMs, double DiagnosticMs,
@@ -46,7 +43,7 @@ internal sealed class CraftRunMeasurement
     private const int TraceLimit = 30;
     private readonly Func<double> _clock;
     private readonly double _started;
-    private readonly DateTime _startedUtc = DateTime.UtcNow;
+    internal DateTime StartedUtc { get; } = DateTime.UtcNow;
     private readonly List<CraftRunSample> _samples = [];
     private readonly Queue<CraftRunTrace> _traces = new();
     private readonly List<double> _matchDurations = [];
@@ -245,14 +242,16 @@ internal sealed class CraftRunMeasurement
         _step = null;
     }
 
+    internal void StopTiming() => _stopped ??= _clock();
+
     public CraftRunSummary Stop(string reason)
     {
-        _stopped ??= _clock();
+        StopTiming();
         FinishStep(null);
         var activeMs = ActiveMs;
-        var ordered = _matchDurations.Order().ToArray();
-        double? Percentile(double proportion) => ordered.Length == 0 ? null
-            : ordered[Math.Clamp((int)Math.Ceiling(ordered.Length * proportion) - 1, 0, ordered.Length - 1)];
+        _matchDurations.Sort();
+        double? Percentile(double proportion) => _matchDurations.Count == 0 ? null
+            : _matchDurations[(int)Math.Ceiling(_matchDurations.Count * proportion) - 1];
         return new(ElapsedMs, PauseMs, activeMs, _diagnosticMs, _sentClicks, _confirmed, _matched,
             _copies, _reads, _rejected, _unchanged, _unchangedWindows, _longestUnchangedWindowStreak, _supplementClicks,
             _reselectionAttempts, _reselectionsCompleted, _empty, _syncFailures,
@@ -261,34 +260,14 @@ internal sealed class CraftRunMeasurement
             Percentile(0.5), Percentile(0.95), reason);
     }
 
-    public string SerializeReport(CraftRunSummary summary, object context) => JsonSerializer.Serialize(new
+    internal object CreateReportData(CraftRunSummary summary, object context) => new
     {
-        schemaVersion = 1, startedUtc = _startedUtc, context, summary,
+        schemaVersion = 1, startedUtc = StartedUtc, context, summary,
         scope = "实际引擎运行计时；不验证未被复制到的中间状态，不据此证明没有漏洗",
         timingScope = "任务平均包含启动基线、选通货、复制、判定及原有日志。活动时间扣除等待前台与独立停机诊断。循环耗时从点击前计到判定完成。",
         sampleLimit = SampleLimit, sampleCount = _samples.Count,
         samplesTruncated = _stepNumber > _samples.Count,
         percentileScope = "前10000次已完成匹配循环；仅确认转换及失败循环不参与",
-        samples = _samples, recentItemStates = _traces.ToArray(), recentStall = _recentStall, affixFailureEvidence = _affixFailureEvidence,
-    }, new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
-
-    public CraftRunReport SaveReport(CraftRunSummary summary, object context, string dataDirectory)
-    {
-        var message = $"完成判定{summary.MatchedCycles}次，任务平均{summary.MatchedPerSecond:0.00}次/秒；" +
-                      $"转换失败{summary.SyncFailures}次，拒绝{summary.RejectedCopies}次，空复制{summary.EmptyCopies}次。";
-        if (summary.UnchangedWindows > 0)
-            message += $"无变化窗{summary.UnchangedWindows}个，最长连续{summary.LongestUnchangedWindowStreak}个，已发送补点{summary.SupplementClicksSent}次。";
-        try
-        {
-            var directory = System.IO.Path.Combine(dataDirectory, "craft-runs");
-            Directory.CreateDirectory(directory);
-            var path = System.IO.Path.Combine(directory, $"run-{_startedUtc:yyyyMMdd-HHmmss-fff}-{Guid.NewGuid():N}.json");
-            File.WriteAllText(path, SerializeReport(summary, context));
-            return new(message, path);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or JsonException)
-        {
-            return new(message + $" 报告未保存：{error.Message}", null);
-        }
-    }
+        samples = _samples, recentItemStates = _traces, recentStall = _recentStall, affixFailureEvidence = _affixFailureEvidence,
+    };
 }
