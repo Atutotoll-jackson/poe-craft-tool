@@ -1,4 +1,4 @@
-﻿using System.Windows;
+using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using ShiKe.Services;
@@ -21,6 +21,9 @@ public partial class ClickerPage : UserControl
         EnableToolSwitch.IsChecked = tool.IsEnabled;
         LeftButtonRadio.IsChecked = tool.MouseButton == ClickerMouseButton.Left;
         RightButtonRadio.IsChecked = tool.MouseButton == ClickerMouseButton.Right;
+        NoModifierRadio.IsChecked = tool.MouseModifier == ClickerMouseModifier.None;
+        ShiftModifierRadio.IsChecked = tool.MouseModifier == ClickerMouseModifier.Shift;
+        ControlModifierRadio.IsChecked = tool.MouseModifier == ClickerMouseModifier.Control;
         IntervalSlider.Value = tool.IntervalMs;
         IntervalValue.Text = $"{tool.IntervalMs} ms";
         RefreshSettingsPresentation();
@@ -45,6 +48,11 @@ public partial class ClickerPage : UserControl
         _tool.MouseButton = RightButtonRadio.IsChecked == true
             ? ClickerMouseButton.Right
             : ClickerMouseButton.Left;
+        _tool.MouseModifier = ShiftModifierRadio.IsChecked == true
+            ? ClickerMouseModifier.Shift
+            : ControlModifierRadio.IsChecked == true
+                ? ClickerMouseModifier.Control
+                : ClickerMouseModifier.None;
         _tool.IntervalMs = Math.Clamp((int)IntervalSlider.Value, 10, 200);
     }
 
@@ -88,6 +96,13 @@ public partial class ClickerPage : UserControl
         _tool.SaveSettingsToStorage();
     }
 
+    private void MouseModifier_Checked(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        CollectSettingsFromUi();
+        _tool.SaveSettingsToStorage();
+    }
+
     private void IntervalSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (IntervalValue is null) return;
@@ -109,6 +124,9 @@ public partial class ClickerPage : UserControl
         StatusDot.SetResourceReference(TextBlock.ForegroundProperty, status.Running ? "SuccessGreen" : "StatusIdle");
         LeftButtonRadio.IsEnabled = !status.Running;
         RightButtonRadio.IsEnabled = !status.Running;
+        NoModifierRadio.IsEnabled = !status.Running;
+        ShiftModifierRadio.IsEnabled = !status.Running;
+        ControlModifierRadio.IsEnabled = !status.Running;
         IntervalSlider.IsEnabled = !status.Running;
     }
 }

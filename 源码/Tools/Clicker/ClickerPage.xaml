@@ -28,6 +28,12 @@
                                 <RadioButton x:Name="LeftButtonRadio" Content="左键" GroupName="MouseButton" Style="{StaticResource ChoiceButton}" Checked="MouseButton_Checked"/>
                                 <RadioButton x:Name="RightButtonRadio" Content="右键" GroupName="MouseButton" Style="{StaticResource ChoiceButton}" Checked="MouseButton_Checked"/>
                             </StackPanel>
+                            <TextBlock Text="附加修饰键" Style="{StaticResource SectionTitle}" Margin="0,16,0,12"/>
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton x:Name="NoModifierRadio" Content="无" GroupName="MouseModifier" Style="{StaticResource ChoiceButton}" Checked="MouseModifier_Checked"/>
+                                <RadioButton x:Name="ShiftModifierRadio" Content="Shift" GroupName="MouseModifier" Style="{StaticResource ChoiceButton}" Checked="MouseModifier_Checked"/>
+                                <RadioButton x:Name="ControlModifierRadio" Content="Ctrl" GroupName="MouseModifier" Style="{StaticResource ChoiceButton}" Checked="MouseModifier_Checked"/>
+                            </StackPanel>
                             <TextBlock Text="点击间隔" Style="{StaticResource SectionTitle}" Margin="0,24,0,12"/>
                             <Grid>
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>

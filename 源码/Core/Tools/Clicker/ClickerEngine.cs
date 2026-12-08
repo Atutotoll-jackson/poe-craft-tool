@@ -10,6 +10,14 @@ public enum ClickerMouseButton
     Right,
 }
 
+/// <summary>连点点击时按住的修饰键选项；None 为普通点击。</summary>
+public enum ClickerMouseModifier
+{
+    None,
+    Shift,
+    Control,
+}
+
 public sealed record ClickerStatus(bool Running, int ClickCount, string Text);
 
 /// <summary>
@@ -20,7 +28,7 @@ public sealed class ClickerEngine
 {
     private readonly IAutomationRuntime _host;
     private readonly Func<bool> _isTargetForeground;
-    private readonly Func<ClickerMouseButton, CancellationToken, Task> _clickAction;
+    private readonly Func<ClickerMouseButton, ClickerMouseModifier, CancellationToken, Task> _clickAction;
     private readonly Action _releaseMouseButtons;
     private readonly object _gate = new();
     private readonly SemaphoreSlim _wakeSignal = new(0);
@@ -35,6 +43,7 @@ public sealed class ClickerEngine
     private int _runId;
     private int _clickCount;
     private ClickerMouseButton _button;
+    private ClickerMouseModifier _modifier = ClickerMouseModifier.None;
     private int _intervalMs = SettingsDefaults.ClickerIntervalMs;
     private long _lastStatusTimestamp;
 
@@ -49,7 +58,7 @@ public sealed class ClickerEngine
     internal ClickerEngine(
         IAutomationRuntime host,
         Func<bool> isTargetForeground,
-        Func<ClickerMouseButton, CancellationToken, Task> clickAction,
+        Func<ClickerMouseButton, ClickerMouseModifier, CancellationToken, Task> clickAction,
         Action? releaseMouseButtons = null)
     {
         _host = host;
@@ -71,17 +80,21 @@ public sealed class ClickerEngine
         get { lock (_gate) return _clickCount; }
     }
 
-    public bool Toggle(ClickerMouseButton button, int intervalMs)
+    public bool Toggle(ClickerMouseButton button, ClickerMouseModifier modifier, int intervalMs)
     {
         if (IsRunning)
         {
             Stop("连点器已停止");
             return false;
         }
-        return Start(button, intervalMs);
+        return Start(button, modifier, intervalMs);
     }
 
-    public bool Start(ClickerMouseButton button, int intervalMs)
+    /// <summary>兼容重载：不含修饰键（普通点击）。</summary>
+    public bool Toggle(ClickerMouseButton button, int intervalMs)
+        => Toggle(button, ClickerMouseModifier.None, intervalMs);
+
+    public bool Start(ClickerMouseButton button, ClickerMouseModifier modifier, int intervalMs)
     {
         int runId;
         lock (_gate)
@@ -91,6 +104,7 @@ public sealed class ClickerEngine
                 _host.ResetEmergencyStop();
 
             _button = button;
+            _modifier = modifier;
             _intervalMs = Math.Clamp(intervalMs, 10, 200);
             _clickCount = 0;
             runId = ++_runId;
@@ -104,9 +118,13 @@ public sealed class ClickerEngine
         }
 
         ReportStatus("连点中...", running: true, force: true, runId: runId);
-        _host.Log($"[连点] 启动: button={button}, interval={Math.Clamp(intervalMs, 10, 200)}ms");
+        _host.Log($"[连点] 启动: button={button}, modifier={modifier}, interval={Math.Clamp(intervalMs, 10, 200)}ms");
         return true;
     }
+
+    /// <summary>兼容重载：不含修饰键（普通点击）。</summary>
+    public bool Start(ClickerMouseButton button, int intervalMs)
+        => Start(button, ClickerMouseModifier.None, intervalMs);
 
     public bool Stop(string reason = "连点器已停止")
     {
@@ -164,6 +182,7 @@ public sealed class ClickerEngine
             int runId;
             int intervalMs;
             ClickerMouseButton button;
+            ClickerMouseModifier modifier;
             CancellationTokenSource? runCts;
             CancellationToken emergencyToken;
             lock (_gate)
@@ -173,6 +192,7 @@ public sealed class ClickerEngine
                 runId = _runId;
                 intervalMs = _intervalMs;
                 button = _button;
+                modifier = _modifier;
                 runCts = _runCts;
                 emergencyToken = _emergencyToken;
                 _workerOwnsRun = true;
@@ -189,7 +209,7 @@ public sealed class ClickerEngine
                         continue;
                     }
 
-                    await _clickAction(button, runCts.Token);
+                    await _clickAction(button, modifier, runCts.Token);
                     lock (_gate)
                     {
                         if (_runId != runId || !_running) break;

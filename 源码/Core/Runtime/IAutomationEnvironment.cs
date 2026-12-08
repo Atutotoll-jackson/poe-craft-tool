@@ -14,7 +14,7 @@ public interface IAutomationRuntime
 public interface IClickerEnvironment : IAutomationRuntime
 {
     bool IsTargetForeground();
-    Task ClickAsync(ClickerMouseButton button, CancellationToken token);
+    Task ClickAsync(ClickerMouseButton button, ClickerMouseModifier modifier, CancellationToken token);
     void ReleaseMouseButtons();
 }
 

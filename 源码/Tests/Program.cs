@@ -1,4 +1,4 @@
-﻿using ShiKe.Tools.Craft;
+using ShiKe.Tools.Craft;
 using ShiKe.Tools.Clicker;
 using ShiKe.Tools.KeyLoop;
 using ShiKe.Tools.Potion;
@@ -2615,7 +2615,7 @@ static void ClickerEngineLifecycleIsSafe()
             var engine = new ClickerEngine(
                 host,
                 () => foreground,
-                (_, _) =>
+                (_, _, _) =>
                 {
                     Interlocked.Increment(ref simulatedClicks);
                     return Task.CompletedTask;

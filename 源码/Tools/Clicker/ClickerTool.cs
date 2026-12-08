@@ -23,6 +23,7 @@ public sealed partial class ClickerTool : ITool, IEnableableTool
     public string HoldHotkey { get; set; } = SettingsDefaults.ClickerHoldHotkey;
     public int IntervalMs { get; set; } = SettingsDefaults.ClickerIntervalMs;
     public ClickerMouseButton MouseButton { get; set; } = ClickerMouseButton.Left;
+    public ClickerMouseModifier MouseModifier { get; set; } = ClickerMouseModifier.None;
     public bool NotificationsEnabled { get; set; }
     private bool _enabled = SettingsDefaults.ClickerEnabled;
     public bool IsEnabled => _enabled;
@@ -101,13 +102,13 @@ public sealed partial class ClickerTool : ITool, IEnableableTool
     {
         if (!_enabled) return;
         _holdStarted = false;
-        _engine?.Toggle(MouseButton, IntervalMs);
+        _engine?.Toggle(MouseButton, MouseModifier, IntervalMs);
     }
 
     private void StartHoldFromHotkey()
     {
         if (!_enabled) return;
-        _holdStarted = _engine?.Start(MouseButton, IntervalMs) == true;
+        _holdStarted = _engine?.Start(MouseButton, MouseModifier, IntervalMs) == true;
     }
 
     private void StopHoldFromHotkey()
@@ -141,7 +142,15 @@ public sealed partial class ClickerTool : ITool, IEnableableTool
         ["hold_hotkey"] = HoldHotkey,
         ["interval_ms"] = Math.Clamp(IntervalMs, 10, 200),
         ["button"] = MouseButton == ClickerMouseButton.Right ? "right" : "left",
+        ["modifier"] = DescriptorForModifier(MouseModifier),
         ["notifications_enabled"] = NotificationsEnabled,
+    };
+
+    internal static string DescriptorForModifier(ClickerMouseModifier modifier) => modifier switch
+    {
+        ClickerMouseModifier.Shift => "shift",
+        ClickerMouseModifier.Control => "control",
+        _ => "none",
     };
 
     public void LoadSettings(JsonElement section)
@@ -158,6 +167,13 @@ public sealed partial class ClickerTool : ITool, IEnableableTool
             MouseButton = string.Equals(button.GetString(), "right", StringComparison.OrdinalIgnoreCase)
                 ? ClickerMouseButton.Right
                 : ClickerMouseButton.Left;
+        if (section.TryGetProperty("modifier", out var modifier) && modifier.ValueKind == JsonValueKind.String)
+            MouseModifier = modifier.GetString() switch
+            {
+                "shift" => ClickerMouseModifier.Shift,
+                "control" => ClickerMouseModifier.Control,
+                _ => ClickerMouseModifier.None,
+            };
         if (section.TryGetProperty("notifications_enabled", out var notifications) &&
             notifications.ValueKind is JsonValueKind.True or JsonValueKind.False)
             NotificationsEnabled = notifications.GetBoolean();

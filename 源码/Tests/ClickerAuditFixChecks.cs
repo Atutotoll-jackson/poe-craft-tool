@@ -8,7 +8,7 @@ internal static class ClickerAuditFixChecks
     public static void SameRunLateRunningStatusDoesNotReplaceStop() => WithHost(host =>
     {
         var statuses = new List<ClickerStatus>();
-        var engine = new ClickerEngine(host, () => true, (_, _) => Task.CompletedTask);
+        var engine = new ClickerEngine(host, () => true, (_, _, _) => Task.CompletedTask);
         engine.StatusUpdated += statuses.Add;
         try
         {
@@ -34,7 +34,7 @@ internal static class ClickerAuditFixChecks
         var releaseOld = NewSignal();
         var errors = 0;
         var releases = 0;
-        var engine = new ClickerEngine(host, () => true, async (button, token) =>
+        var engine = new ClickerEngine(host, () => true, async (button, _, token) =>
         {
             if (button == ClickerMouseButton.Left)
             {
@@ -67,7 +67,7 @@ internal static class ClickerAuditFixChecks
     public static void PendingRunSourcesAreReleased() => WithHost(host =>
     {
         var calls = 0;
-        var engine = new ClickerEngine(host, () => true, (_, _) =>
+        var engine = new ClickerEngine(host, () => true, (_, _, _) =>
         {
             Interlocked.Increment(ref calls);
             return Task.CompletedTask;
@@ -117,7 +117,7 @@ internal static class ClickerAuditFixChecks
         using var stopped = new ManualResetEventSlim();
         var release = NewSignal();
         var reason = string.Empty;
-        var engine = new ClickerEngine(host, () => true, async (_, token) =>
+        var engine = new ClickerEngine(host, () => true, async (_, _, token) =>
         {
             entered.Set();
             await release.Task;
@@ -156,7 +156,7 @@ internal static class ClickerAuditFixChecks
         var releases = 0;
         var restarted = false;
         ClickerEngine? engine = null;
-        engine = new ClickerEngine(host, () => true, async (button, token) =>
+        engine = new ClickerEngine(host, () => true, async (button, _, token) =>
         {
             if (button == ClickerMouseButton.Left)
             {

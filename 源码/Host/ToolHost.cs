@@ -36,8 +36,8 @@ public sealed class ToolHost : IClickerEnvironment, IKeyLoopEnvironment, ICraftE
     CancellationToken IAutomationRuntime.EmergencyToken => _emergencyCts.Token;
     void IAutomationRuntime.Log(string message) => Diag.Log(message);
     bool IClickerEnvironment.IsTargetForeground() => Foreground.IsTargetForeground();
-    Task IClickerEnvironment.ClickAsync(ClickerMouseButton button, CancellationToken token)
-        => button == ClickerMouseButton.Left ? Input.ClickAsync(0, token) : Input.RightClickAsync(0, token);
+    Task IClickerEnvironment.ClickAsync(ClickerMouseButton button, ClickerMouseModifier modifier, CancellationToken token)
+        => Input.ModifierClickAsync(button, modifier, token);
     void IClickerEnvironment.ReleaseMouseButtons() => Input.ReleaseMouseButtons();
     bool IKeyLoopEnvironment.IsTargetForeground() => Foreground.IsTargetForeground();
     bool IKeyLoopEnvironment.IsSupportedKey(string key)

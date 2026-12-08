@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows;
+using ShiKe.Tools.Clicker;
 
 namespace ShiKe.Services;
 
@@ -449,6 +450,35 @@ public sealed class InputSimulator
     public Task RightClickAsync(int delayMs, CancellationToken token)
         => ClickAtCursorAsync(MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
             "鼠标右键按下", "鼠标右键抬起", delayMs, token);
+
+    /// <summary>
+    /// 连点器修饰键点击（Shift 或 Ctrl）：按下修饰键 → 稳定 0.08s → 普通左/右键 → finally 释放修饰键。
+    /// 修饰键与鼠标 down/up 间不可取消（防修饰键残留），与工艺 ControlClickAsync 对齐。
+    /// </summary>
+    public Task ModifierClickAsync(ClickerMouseButton button, ClickerMouseModifier modifier, CancellationToken token)
+    {
+        if (modifier is not ClickerMouseModifier.Shift and not ClickerMouseModifier.Control)
+            return button == ClickerMouseButton.Left ? ClickAsync(0, token) : RightClickAsync(0, token);
+        return ModifierClickWithKeyAsync(button,
+            modifier == ClickerMouseModifier.Shift ? KeyCode.Shift : KeyCode.Control,
+            modifier == ClickerMouseModifier.Shift ? "Shift" : "Ctrl", token);
+    }
+
+    private async Task ModifierClickWithKeyAsync(ClickerMouseButton button, ushort key, string keyName, CancellationToken token)
+    {
+        try
+        {
+            PressKeyOrThrow(key, "连点修饰键按下");
+            await Task.Delay(80, token).ConfigureAwait(false);
+            if (button == ClickerMouseButton.Left)
+                await ClickAtCursorAsync(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+                    "鼠标左键按下", "鼠标左键抬起", 0, token).ConfigureAwait(false);
+            else
+                await ClickAtCursorAsync(MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
+                    "鼠标右键按下", "鼠标右键抬起", 0, token).ConfigureAwait(false);
+        }
+        finally { ReleaseKeyOrThrow(key, "连点修饰键释放", keyName); }
+    }
 
     private async Task ClickAtCursorAsync(uint down, uint up, string pressDescription, string releaseDescription,
         int delayMs, CancellationToken token)

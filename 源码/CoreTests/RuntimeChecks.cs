@@ -173,7 +173,7 @@ internal static class RuntimeChecks
         }
         public bool IsTargetForeground() => Foreground();
         public bool IsSupportedKey(string key) => key is "A" or "B";
-        public Task ClickAsync(ClickerMouseButton button, CancellationToken token) => Click(button, token);
+        public Task ClickAsync(ClickerMouseButton button, ClickerMouseModifier modifier, CancellationToken token) => Click(button, token);
         public Task PressAndReleaseAsync(string key, CancellationToken token) => Press(key, token);
         public void ReleaseMouseButtons() => Interlocked.Increment(ref _mouseReleases);
         public void Log(string message) { }
