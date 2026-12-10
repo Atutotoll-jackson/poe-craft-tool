@@ -46,13 +46,18 @@ public static partial class AffixEngine
     /// 高级描述中的显式词缀头形如 { 前缀属性 ... } / { 後綴 ... } / { Prefix Modifier ... }。
     /// 破碎词缀占用真实词缀位是解析层的固有事实，不提供调用方开关。
     /// </summary>
+    // 客户端版本差异：新版简繁客户端地图类别为「异界地图/異界地圖」，旧版为「地图/地圖」，英文为 Maps。
+    private static readonly string[] MapClassAliases =
+        ["地图", "地圖", "异界地图", "異界地圖"];
+
     public static ItemParseResult ParseItem(string clipboardText)
     {
         var text = TrimItemStart(clipboardText);
         var itemClass = ItemClassField.Match(text).Groups[1].Value.Trim();
         var result = new ItemParseResult
         {
-            ItemClass = itemClass is "地图" or "地圖" || itemClass.Equals("Maps", StringComparison.OrdinalIgnoreCase)
+            ItemClass = Array.IndexOf(MapClassAliases, itemClass) >= 0 ||
+                        itemClass.Equals("Maps", StringComparison.OrdinalIgnoreCase)
                 ? ItemParseResult.MapClass
                 : itemClass,
         };

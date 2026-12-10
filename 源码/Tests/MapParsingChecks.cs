@@ -112,6 +112,16 @@ internal static partial class ItemParsingChecks
                 "大小写不同的地图类别行均不得进入匹配语料");
             Require(new CraftItemSnapshot(mapText).IsCorrupted, "快照使用同一份英文腐化事实");
         }
+        // 新版客户端类别为「异界地图/異界地圖」，须与旧版「地图」一样启用地图档。
+        foreach (var classLine in new[] { "物品类别: 异界地图", "物品種類：異界地圖" })
+        {
+            var mapText = text.Replace("物品类别: 地图", classLine, StringComparison.Ordinal);
+            var map = AffixEngine.ParseItem(mapText);
+            Equal("地图", map.ItemClass, "异界地图类别启用地图档");
+            Require(map.Tier == 16 && map.PrefixCount == 1 && map.SuffixCount == 1, "异界地图事实与前后缀");
+            Require(!map.MatchCandidates.Any(candidate => candidate.SearchText.Contains(classLine, StringComparison.Ordinal)),
+                "异界地图类别行不得进入匹配语料");
+        }
         foreach (var classLine in new[] { "物品类别: 手套", "Item Class: Gloves", "物品类别: 地图片段" })
         {
             var gear = AffixEngine.ParseItem(text.Replace("物品类别: 地图", classLine, StringComparison.Ordinal));
