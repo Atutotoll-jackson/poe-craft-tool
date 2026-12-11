@@ -170,6 +170,74 @@ internal static class MouseHotkeyChecks
     }
 
     /// <summary>
+    /// Toggle 补发：RegisterHotKey 只在精确组合时触发；连点器按住 Ctrl 期间按 F8 停止时
+    /// 系统不发 WM_HOTKEY，必须由低级键盘钩子补发。精确组合不重复派发，缺必需修饰键不派发。
+    /// </summary>
+    public static void ToggleFallbackWhenExtraModifierHeld()
+    {
+        var f8 = (ushort)0x77;
+        HotkeyRequest Request(string key, uint mods, Action handler)
+        {
+            var parsed = HotkeyParser.Parse(key) ?? throw new InvalidOperationException($"{key} 应可解析");
+            Require(parsed.Modifiers == mods, $"{key} 解析的修饰键应为 0x{mods:X}");
+            return new HotkeyRequest
+            {
+                Key = key,
+                DisplayName = "受控Toggle热键",
+                CheckForeground = true,
+                Mode = HotkeyMode.Toggle,
+                Handler = handler,
+            };
+        }
+
+        HotkeyManager CreateToggle(HotkeyRequest request)
+        {
+            var manager = new HotkeyManager(() => true, callback => callback());
+            typeof(HotkeyManager)
+                .GetMethod("AddToggleBinding", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(manager, [request, HotkeyParser.Parse(request.Key)!]);
+            return manager;
+        }
+
+        // 连点器场景：注册 F8，合成 Ctrl 保持按下；此时按 F8 应由钩子补发停止。
+        var stops = 0;
+        var manager = CreateToggle(Request("F8", 0, () => stops++));
+        manager.KeyStateOverride = keys => keys == LeftControl; // 连点器保持的 Ctrl
+        manager.HandleKeyboardHookEvent(f8, KeyDown, 0);
+        Equal(1, stops, "按住 Ctrl 期间按 F8 应补发停止");
+        manager.HandleKeyboardHookEvent(f8, KeyDown, 0);
+        Equal(1, stops, "按住产生的重复按下不得重复切换");
+        manager.HandleKeyboardHookEvent(f8, KeyUp, 0x80);
+        manager.HandleKeyboardHookEvent(f8, KeyDown, 0);
+        Equal(2, stops, "松开后再按应再次补发");
+
+        // 精确组合（注册 Ctrl+F8 且恰好只按 Ctrl）交给 RegisterHotKey，钩子不得重复派发。
+        var exact = 0;
+        var exactManager = CreateToggle(Request("Ctrl+F8", HotkeyParser.MOD_CONTROL, () => exact++));
+        exactManager.KeyStateOverride = keys => keys == LeftControl;
+        exactManager.HandleKeyboardHookEvent(f8, KeyDown, 0);
+        Equal(0, exact, "精确组合交给 RegisterHotKey，钩子不得重复派发");
+        exactManager.HandleKeyboardHookEvent(f8, KeyUp, 0x80);
+
+        // 缺必需修饰键（注册 Ctrl+F8 却只按 F8）不是注册组合，不得触发。
+        var missing = 0;
+        var missingManager = CreateToggle(Request("Ctrl+F8", HotkeyParser.MOD_CONTROL, () => missing++));
+        missingManager.KeyStateOverride = _ => false;
+        missingManager.HandleKeyboardHookEvent(f8, KeyDown, 0);
+        Equal(0, missing, "缺必需修饰键时不得触发补发的 Toggle");
+        missingManager.HandleKeyboardHookEvent(f8, KeyUp, 0x80);
+
+        // 必需修饰键齐全但多按另一个修饰键（注册 Ctrl+F8 却按 Ctrl+Shift+F8）应补发。
+        var extra = 0;
+        var extraManager = CreateToggle(Request("Ctrl+F8", HotkeyParser.MOD_CONTROL, () => extra++));
+        extraManager.KeyStateOverride = keys => keys is LeftControl or LeftShift;
+        extraManager.HandleKeyboardHookEvent(f8, KeyDown, 0);
+        Equal(1, extra, "多按修饰键时系统不发 WM_HOTKEY，应由钩子补发");
+        extraManager.HandleKeyboardHookEvent(f8, KeyDown, 0);
+        Equal(1, extra, "补发同样不得因按住重复触发");
+    }
+
+    /// <summary>
     /// 组合侧键的按住必须和键盘 Hold 一样，跟着必需修饰键松开；
     /// 无修饰键的侧键按住则只认侧键自己的松开。
     /// </summary>

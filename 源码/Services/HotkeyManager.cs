@@ -39,10 +39,19 @@ public sealed class HotkeyManager
         public required ParsedHotkey Hotkey { get; init; }
     }
 
+    private sealed class ToggleBinding
+    {
+        public required HotkeyRequest Request { get; init; }
+        public required uint Modifiers { get; init; }
+    }
+
     private readonly Dictionary<ushort, List<HoldBinding>> _holdByVk = []; // 主 vk → Hold 请求
+    private readonly Dictionary<ushort, List<ToggleBinding>> _toggleByVk = []; // 主 vk → Toggle 请求
     private readonly HashSet<HoldBinding> _activeHoldBindings = [];
     private readonly HashSet<HotkeyRequest> _startedHoldRequests = [];
     private readonly HashSet<ushort> _keysDown = [];
+    // 钩子已补发过 Toggle 的主键：直到该键物理松开前，按住产生的重复 WM_KEYDOWN 不再补发。
+    private readonly HashSet<ushort> _hookToggleHandled = [];
     // 鼠标侧键无法用 RegisterHotKey 注册，按主键分组后由 WH_MOUSE_LL 检测。
     // 鼠标侧键的按住释放必须与键盘按住分开记录：键盘抬起事件不能结束鼠标侧键的 Hold。
     private readonly Dictionary<ushort, List<HoldBinding>> _mouseByVk = [];
@@ -52,6 +61,8 @@ public sealed class HotkeyManager
     private readonly LowLevelMouseProc _mouseHookProc;
     private readonly Func<bool> _isTargetForeground;
     private readonly Action<Action> _queueOnUi;
+    // 修饰键物理状态查询（Toggle 补发需要真实系统状态，合成按键也算按下）。
+    private Func<ushort, bool> _isKeyDown = IsKeyDownAsync;
 
     private HwndSource? _source;
     private nint _hwnd;
@@ -82,6 +93,7 @@ public sealed class HotkeyManager
     // ── Win32 ──
     [DllImport("user32.dll")] private static extern bool RegisterHotKey(nint hWnd, int id, uint fsModifiers, uint vk);
     [DllImport("user32.dll")] private static extern bool UnregisterHotKey(nint hWnd, int id);
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vk);
     [DllImport("user32.dll", SetLastError = true)] private static extern nint SetWindowsHookExW(int idHook, LowLevelKeyboardProc lpfn, nint hMod, uint dwThreadId);
     [DllImport("user32.dll", EntryPoint = "SetWindowsHookExW", SetLastError = true)]
     private static extern nint SetWindowsMouseHookEx(int idHook, LowLevelMouseProc lpfn, nint hMod, uint dwThreadId);
@@ -125,6 +137,12 @@ public sealed class HotkeyManager
     /// 正式路径始终为 null；置空即恢复真实注册。
     /// </summary>
     internal Func<IReadOnlyList<HotkeyRequest>, List<string>>? RegistrationOverride { get; set; }
+
+    /// <summary>内部用例注入修饰键状态查询；生产始终为 null（走 GetAsyncKeyState）。</summary>
+    internal Func<ushort, bool>? KeyStateOverride
+    {
+        set { if (value is not null) _isKeyDown = value; }
+    }
 
     /// <summary>
     /// 注册全部热键。返回冲突/失败描述列表（空 = 全部成功）。
@@ -190,6 +208,10 @@ public sealed class HotkeyManager
                 if (RegisterHotKey(_hwnd, id, parsed.Modifiers | HotkeyParser.MOD_NOREPEAT, parsed.Vk))
                 {
                     _registered[id] = req;
+                    AddToggleBinding(req, parsed);
+                    // Toggle 还需要低级键盘钩子补发：RegisterHotKey 只在「精确组合」时触发，
+                    // 用户额外按住修饰键（典型场景：连点器按住 Ctrl 期间按 F8 停止）时系统不发 WM_HOTKEY。
+                    TryInstallKeyboardHookForToggle();
                     Diag.Log($"[热键] 注册 id=0x{id:X} vk=0x{parsed.Vk:X2} mod=0x{parsed.Modifiers:X} -> {req.DisplayName} ({req.Key})");
                 }
                 else
@@ -213,6 +235,26 @@ public sealed class HotkeyManager
         }
 
         return conflicts;
+    }
+
+    private void AddToggleBinding(HotkeyRequest request, ParsedHotkey parsed)
+    {
+        var binding = new ToggleBinding { Request = request, Modifiers = parsed.Modifiers };
+        if (!_toggleByVk.TryGetValue(parsed.Vk, out var bindings))
+        {
+            bindings = [];
+            _toggleByVk[parsed.Vk] = bindings;
+        }
+        bindings.Add(binding);
+    }
+
+    /// <summary>Toggle 钩子补发所需的键盘监听。安装失败只记日志：RegisterHotKey 仍在，热键不会失效。</summary>
+    private void TryInstallKeyboardHookForToggle()
+    {
+        if (_hookHandle != 0) return;
+        _hookHandle = SetWindowsHookExW(WH_KEYBOARD_LL, _hookProc, GetModuleHandleW(null), 0);
+        if (_hookHandle == 0)
+            Diag.Win32Error("SetWindowsHookExW(WH_KEYBOARD_LL, toggle fallback)", Marshal.GetLastWin32Error());
     }
 
     /// <summary>
@@ -281,6 +323,8 @@ public sealed class HotkeyManager
             _hookHandle = 0;
         }
         _holdByVk.Clear();
+        _toggleByVk.Clear();
+        _hookToggleHandled.Clear();
         _activeHoldBindings.Clear();
         _startedHoldRequests.Clear();
         _keysDown.Clear();
@@ -434,6 +478,20 @@ public sealed class HotkeyManager
         if (down) _keysDown.Add(vk);
         if (up) _keysDown.Remove(vk);
 
+        // Toggle 补发：精确组合仍交给 RegisterHotKey（避免双触发）；额外按住修饰键时系统不发
+        // WM_HOTKEY（连点器按住 Ctrl 期间按停止键就是这种情况），由钩子补发一次。
+        if (down && _toggleByVk.TryGetValue(normalizedVk, out var toggleBindings))
+        {
+            foreach (var binding in toggleBindings)
+            {
+                if (_hookToggleHandled.Contains(normalizedVk)) continue;
+                if (!ToggleNeedsHookDispatch(binding.Modifiers)) continue;
+                _hookToggleHandled.Add(normalizedVk);
+                QueueHookCallback(() => TryInvoke(binding.Request));
+            }
+        }
+        if (up) _hookToggleHandled.Remove(normalizedVk);
+
         if (down && _holdByVk.TryGetValue(normalizedVk, out var bindings))
         {
             foreach (var binding in bindings)
@@ -482,6 +540,29 @@ public sealed class HotkeyManager
             }
         }
     }
+
+    /// <summary>
+    /// Toggle 是否需要钩子补发：仅当「必需的修饰键都按下」且「存在注册组合之外的修饰键」时。
+    /// 精确组合交给 RegisterHotKey；缺必需修饰键时用户还没按下注册组合，不得触发。
+    /// </summary>
+    private bool ToggleNeedsHookDispatch(uint modifiers)
+    {
+        var controlDown = AnyToggleKeyDown(0x11, 0xA2, 0xA3);
+        var shiftDown = AnyToggleKeyDown(0x10, 0xA0, 0xA1);
+        var altDown = AnyToggleKeyDown(0x12, 0xA4, 0xA5);
+        var winDown = AnyToggleKeyDown(0x5B, 0x5C);
+        var extraModifierDown =
+            (controlDown && (modifiers & HotkeyParser.MOD_CONTROL) == 0) ||
+            (shiftDown && (modifiers & HotkeyParser.MOD_SHIFT) == 0) ||
+            (altDown && (modifiers & HotkeyParser.MOD_ALT) == 0) ||
+            (winDown && (modifiers & HotkeyParser.MOD_WIN) == 0);
+        if (!extraModifierDown) return false;
+        return HotkeyParser.AreModifiersPressed(modifiers, _isKeyDown);
+    }
+
+    private bool AnyToggleKeyDown(params ushort[] keys) => keys.Any(_isKeyDown);
+
+    private static bool IsKeyDownAsync(ushort vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
 
     // ── WH_MOUSE_LL（钩子线程，经 Dispatcher 回 UI 线程）──
 

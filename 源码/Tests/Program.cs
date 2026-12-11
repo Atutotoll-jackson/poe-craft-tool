@@ -262,6 +262,7 @@ var tests = new (string Name, Action Run)[]
     ("裸侧键与组合侧键同时派发", MouseHotkeyChecks.OverlappingModifierCombosBothDispatch),
     ("侧键按住松开必需修饰键立即停止", MouseHotkeyChecks.MouseHoldStopsWhenRequiredModifierReleased),
     ("同一侧键上的切换与按住可共存", MouseHotkeyChecks.HoldAndToggleCanShareOneMouseButton),
+    ("额外修饰键按住时按切换键由钩子补发", MouseHotkeyChecks.ToggleFallbackWhenExtraModifierHeld),
     ("连点旧轮错误不影响快速重启", ClickerAuditFixChecks.OldWorkerFailureDoesNotAffectRestartedRun),
     ("连点待运行取消源在停止时回收", ClickerAuditFixChecks.PendingRunSourcesAreReleased),
     ("连点停止容忍取消源已被工作任务释放", ClickerAuditFixChecks.DisposedCancellationSnapshotIsHarmless),
